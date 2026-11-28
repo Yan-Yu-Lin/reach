@@ -181,17 +181,25 @@ It also opens an outbound SSH connection to the hub SSH port. If configured, it 
 
 ## Installing a target
 
-For a normal Linux friend/support flow:
+For a normal Linux or macOS friend/support flow, fetch `setup.sh` from the
+GitHub release (published by the agent release, so a compromised hub cannot
+swap the script that runs as root; the hub URL is baked in, `--api-url`
+overrides it):
 
 ```bash
-curl -fsSL https://tunnels.example.com/setup.sh | bash
+curl -fsSL https://github.com/Yan-Yu-Lin/reach/releases/latest/download/setup.sh | bash -s -- --yes
 ```
 
-For a Windows target, open PowerShell as Administrator:
+The hub still serves the same bytes at `https://tunnels.example.com/setup.sh`
+(the deploy refuses to publish a hub copy that differs from the GitHub one).
 
-```powershell
-irm https://tunnels.example.com/setup.ps1 | iex
-```
+**Windows enrollment is paused** (`windows_enrollment: false`, the default):
+the Windows agent's authorized_keys handling has not been verified on a real
+Windows host. `setup.ps1` refuses install/reinstall/update and reachd refuses
+Windows registrations; already-installed Windows agents keep working, and
+`-Repair` / `-Uninstall` still work. To enroll Windows again, verify on a
+Windows VM (see `docs/design/2026-11-21-windows-keyfile-traversal.md`), add
+the Windows targets back to the release set, and set `windows_enrollment: true`.
 
 Non-interactive Linux examples:
 

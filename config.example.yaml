@@ -21,6 +21,10 @@ retiring_timeout: 24h
 # /api/admin/ssh-config (old clients only). Keep false.
 legacy_ssh_config_options: false
 
+# Windows targets may register. Keep false until the Windows agent has been
+# verified on a real Windows host (Stage 5 releases Linux/macOS only).
+windows_enrollment: false
+
 # Generate with: printf '<secret>' | reachd hash-secret
 god_code_hash: "$argon2id$..."
 initial_admin:

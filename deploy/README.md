@@ -17,6 +17,15 @@ Stage 4 preconditions: `fuser` (psmisc) installed, and provisioning frozen
 while any request is pending/approved/provisioning or any provision is in
 flight). Do not add or reinstall machines from the fence until Stage 5.
 
+Stage 5 (agent release, `REACH_PUBLISH_AGENT_RELEASE=1`): Linux and macOS
+agents only, built with the pinned Go toolchain (`go1.26.1`,
+`REACH_AGENT_GO_VERSION`). The Mac renders `setup.sh`/`setup.ps1` from the
+signed manifest and publishes them as assets of GitHub release
+`agent-v<version>` **before** the hub is touched (an existing release is never
+replaced); the hub renders its own copy and refuses to publish unless the
+sha256 matches. Needs `gh` logged in on the Mac. Windows enrollment stays
+closed (`windows_enrollment: false`); no Windows binaries are published.
+
 Nothing in this directory is applied by default. Each file states how it is
 installed and what to test first.
 
