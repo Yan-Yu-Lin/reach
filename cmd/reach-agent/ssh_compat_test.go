@@ -98,3 +98,17 @@ func TestEnsureTunnelKeyDefaultsToEd25519AndRepairsPublicKey(t *testing.T) {
 		t.Fatalf("repaired tunnel public key type = %q, want ssh-ed25519", got)
 	}
 }
+
+// A host without any ssh client (minimal guest) gets modern tunnel
+// algorithms; only a detected old OpenSSH gets the legacy set.
+func TestNoLocalSSHMeansNoLegacyTunnelOptions(t *testing.T) {
+	if needsLegacyClientOptions(sshVersionInfo{}, "ssh-rsa") {
+		t.Fatal("legacy options forced when no ssh client was found")
+	}
+	if !needsLegacyClientOptions(parseOpenSSHVersion("OpenSSH_5.3p1"), "ssh-rsa") {
+		t.Fatal("OpenSSH 5.3 lost its legacy options")
+	}
+	if needsLegacyClientOptions(parseOpenSSHVersion("OpenSSH_9.6p1 Ubuntu"), "ssh-ed25519") {
+		t.Fatal("modern OpenSSH got legacy options")
+	}
+}

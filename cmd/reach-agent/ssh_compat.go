@@ -154,11 +154,19 @@ func chooseKeyType(types []string) string {
 	return "ssh-rsa"
 }
 
+// needsLegacyClientOptions: legacy tunnel algorithms only for a detected old
+// OpenSSH. The tunnel uses the embedded Go client, so a host with no ssh
+// client at all (minimal VM/container guests) is not "old": forcing ssh-rsa
+// host keys and SHA-1 kex/MAC there failed against hubs without an RSA host
+// key, and weakened the tunnel everywhere else.
 func needsLegacyClientOptions(v sshVersionInfo, keyType string) bool {
-	if keyType == "ssh-rsa" && (!v.Recognized || !v.HasED25519) {
+	if !v.Recognized {
+		return false
+	}
+	if keyType == "ssh-rsa" && !v.HasED25519 {
 		return true
 	}
-	return v.Recognized && v.LikelyOld53
+	return v.LikelyOld53
 }
 
 func clientOptionsForServerBanner(banner string, hostKeyType string) []string {
