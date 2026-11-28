@@ -587,7 +587,7 @@ func findFreePort(start, end int) (int, error) {
 func registerAndWait(ctx context.Context, opt installOptions, plan localSSHPlan) (registerResponse, error) {
 	// Declare the alias and local SSH plan up front: reachd binds provision
 	// to exactly these values, and the operator sees them when approving.
-	payload := map[string]any{"name": opt.Name, "auth_code": opt.Token, "target_user": opt.TargetUser, "slug": normalizeSlug(opt.Name), "mode": plan.Mode, "local_port": plan.LocalPort, "distro": distroString(), "arch": runtime.GOARCH, "transport": opt.Transport}
+	payload := map[string]any{"name": opt.Name, "auth_code": opt.Token, "target_user": opt.TargetUser, "slug": normalizeSlug(opt.Name), "mode": plan.Mode, "local_port": plan.LocalPort, "distro": distroString(), "arch": runtime.GOARCH, "os": runtime.GOOS, "transport": opt.Transport}
 	attempt := 0
 	for ctx.Err() == nil {
 		attempt++

@@ -49,6 +49,11 @@ type Config struct {
 	// value can break every ssh on the Mac (daybreak P1-2/P1-4). The JSON
 	// endpoint used by current reach-mac-agent always carries them.
 	LegacySSHConfigOptions bool `yaml:"legacy_ssh_config_options"`
+	// WindowsEnrollment lets Windows targets register. Off by default: the
+	// Windows agent's authorized_keys writer (junction race, DACL) and the
+	// setup.ps1 sshd policy have not been verified on a real Windows host,
+	// so Stage 5 reopens enrollment for Linux and macOS only.
+	WindowsEnrollment bool `yaml:"windows_enrollment"`
 }
 
 type InitialAdmin struct {

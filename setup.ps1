@@ -262,6 +262,15 @@ if ($UserMode) {
 }
 $AgentPath = Join-Path $InstallDir 'reach-agent.exe'
 
+# Windows enrollment is paused (Stage 5 publishes Linux/macOS agents only;
+# the Windows agent's authorized_keys handling has not been verified on a
+# real Windows host). Refuse install, reinstall and update before anything
+# is removed, so an existing Windows agent keeps running. Uninstall and
+# repair still work with the agent that is already installed.
+if (-not $Uninstall -and -not ($Repair -and -not $UpdateAgent)) {
+  Die "Windows install, reinstall and agent update are paused on this Reach hub; the installed agent (if any) was left untouched. Use -Repair or -Uninstall, or ask the operator."
+}
+
 # A reinstall must not remove the working agent and then refuse to install
 # the new one: check the sshd policy first (astra R3-09).
 if ($Reinstall -and -not $UserMode) {

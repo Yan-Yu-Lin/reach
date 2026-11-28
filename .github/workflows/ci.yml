@@ -70,9 +70,7 @@ jobs:
             'linux arm reach-agent_linux_armv6 6' \
             'linux arm reach-agent_linux_armv7 7' \
             'darwin amd64 reach-agent_darwin_amd64' \
-            'darwin arm64 reach-agent_darwin_arm64' \
-            'windows amd64 reach-agent_windows_amd64.exe' \
-            'windows arm64 reach-agent_windows_arm64.exe'; do
+            'darwin arm64 reach-agent_darwin_arm64'; do
             read -r goos goarch name goarm <<< "$target"
             GOOS="$goos" GOARCH="$goarch" GOARM="$goarm" CGO_ENABLED=0 go build -o "$artifacts/$name" ./cmd/reach-agent
           done

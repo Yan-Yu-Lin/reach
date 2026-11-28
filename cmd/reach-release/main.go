@@ -78,9 +78,11 @@ var releaseTargets = []releaseTarget{
 	{Name: "reach-agent_linux_armv7", GOOS: "linux", GOARCH: "arm", GOARM: "7"},
 	{Name: "reach-agent_darwin_amd64", GOOS: "darwin", GOARCH: "amd64"},
 	{Name: "reach-agent_darwin_arm64", GOOS: "darwin", GOARCH: "arm64"},
-	{Name: "reach-agent_windows_amd64.exe", GOOS: "windows", GOARCH: "amd64"},
-	{Name: "reach-agent_windows_arm64.exe", GOOS: "windows", GOARCH: "arm64"},
 }
+
+// Windows agents are not released while Windows enrollment is paused (the
+// Windows authorized_keys writer has not been verified on a real host).
+// Windows agents never self-update, so existing ones are unaffected.
 
 func manifestCommand(args []string) error {
 	fs := flag.NewFlagSet("manifest", flag.ContinueOnError)

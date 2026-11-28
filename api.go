@@ -272,6 +272,7 @@ func (s *Server) handleClientRegister(w http.ResponseWriter, r *http.Request) {
 		Arch       string         `json:"arch"`
 		Transport  string         `json:"transport"`
 		LocalPort  int            `json:"local_port"`
+		OS         string         `json:"os"`
 		Metadata   map[string]any `json:"metadata"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -304,6 +305,10 @@ func (s *Server) handleClientRegister(w http.ResponseWriter, r *http.Request) {
 	// (astra R2-08). The binding rules themselves are unchanged.
 	if strings.TrimSpace(req.Mode) == "" || req.LocalPort == 0 {
 		writeErr(w, http.StatusUpgradeRequired, "this Reach installer is too old for this hub (registration without mode/local_port); install the current reach-agent release, or ask the operator to publish it")
+		return
+	}
+	if !s.cfg.WindowsEnrollment && isWindowsRegistration(req.OS, req.Mode, req.Distro) {
+		writeErr(w, http.StatusForbidden, "this Reach hub does not enroll Windows machines yet (the Windows agent is not released); use Linux or macOS, or ask the operator")
 		return
 	}
 	clientSecret, err := RandomToken("cs", 24)
@@ -2158,4 +2163,17 @@ func (n *revocationNotifier) notify() {
 	close(n.ch)
 	n.ch = make(chan struct{})
 	n.mu.Unlock()
+}
+
+// isWindowsRegistration recognises a Windows installer from what it
+// declares: os (current agents), a windows-* local SSH mode, or a Windows
+// distro string. This is enrollment policy, not a security boundary.
+func isWindowsRegistration(goos, mode, distro string) bool {
+	if strings.EqualFold(strings.TrimSpace(goos), "windows") {
+		return true
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(mode)), "windows") {
+		return true
+	}
+	return strings.Contains(strings.ToLower(distro), "windows")
 }

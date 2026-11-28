@@ -291,3 +291,36 @@ func TestOldInstallerGetsUpgradeRequiredAtRegister(t *testing.T) {
 		t.Fatalf("%d requests stored for refused registrations", n)
 	}
 }
+
+// Stage 5 publishes Linux/macOS agents only: Windows installers are refused
+// at registration unless windows_enrollment is set, and nothing is stored.
+func TestWindowsRegistrationRefusedUnlessEnabled(t *testing.T) {
+	server, store, _ := newReliabilityTestServer(t)
+	for _, body := range []string{
+		`{"name":"win-box","target_user":"arthur","mode":"internal-sshd","local_port":22220,"os":"windows"}`,
+		`{"name":"win-box","target_user":"arthur","mode":"windows-openssh-admin","local_port":22}`,
+		`{"name":"win-box","target_user":"arthur","mode":"internal-sshd","local_port":22220,"distro":"Microsoft Windows 11 Pro 10.0.26200"}`,
+	} {
+		rec := doJSON(t, server, http.MethodPost, "/api/client/register", body, "")
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "Windows") {
+			t.Fatalf("%s -> %d %s", body, rec.Code, rec.Body.String())
+		}
+	}
+	var n int
+	_ = store.db.QueryRow(`SELECT COUNT(*) FROM requests`).Scan(&n)
+	if n != 0 {
+		t.Fatalf("%d requests stored for refused Windows registrations", n)
+	}
+	// Fresh servers: registration is rate limited to 3/min per IP.
+	linux, _, _ := newReliabilityTestServer(t)
+	rec := doJSON(t, linux, http.MethodPost, "/api/client/register", `{"name":"linux-box","target_user":"arthur","mode":"internal-sshd","local_port":22220,"os":"linux","distro":"debian 13"}`, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("linux registration -> %d %s", rec.Code, rec.Body.String())
+	}
+	win, _, _ := newReliabilityTestServer(t)
+	win.cfg.WindowsEnrollment = true
+	rec = doJSON(t, win, http.MethodPost, "/api/client/register", `{"name":"win-box2","target_user":"arthur","mode":"internal-sshd","local_port":22220,"os":"windows"}`, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("windows registration with windows_enrollment -> %d %s", rec.Code, rec.Body.String())
+	}
+}

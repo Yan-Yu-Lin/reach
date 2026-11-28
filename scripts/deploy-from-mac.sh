@@ -142,8 +142,6 @@ if [ "$PUBLISH_AGENT_RELEASE" = 1 ]; then
   build_agent "$ARTIFACT_DIR/reach-agent_linux_armv7" linux arm 7
   build_agent "$ARTIFACT_DIR/reach-agent_darwin_amd64" darwin amd64
   build_agent "$ARTIFACT_DIR/reach-agent_darwin_arm64" darwin arm64
-  build_agent "$ARTIFACT_DIR/reach-agent_windows_amd64.exe" windows amd64
-  build_agent "$ARTIFACT_DIR/reach-agent_windows_arm64.exe" windows arm64
   (
     cd "$ARTIFACT_DIR"
     shasum -a 256 reach-agent_* | awk '{print $1 "  " $2}' > checksums.txt

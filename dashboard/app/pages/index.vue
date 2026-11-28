@@ -273,7 +273,7 @@
 </template>
 
 <script setup lang="ts">
-import { setupCommand, websocketSetupCommand, windowsSetupCommand } from '~/utils/commands'
+import { setupCommand, websocketSetupCommand } from '~/utils/commands'
 import { requestSlug, requestWarnings } from '~/utils/requests'
 import { STATUS_LABEL, type UiStatus } from '~/utils/status'
 import { mapSettledLimited } from '~/utils/concurrency'
@@ -358,7 +358,8 @@ const reachHostLabel = computed(() => {
 const setupCommands = computed(() => [
   { label: 'Linux / macOS', hint: '', cmd: setupCommand(reachBaseUrl.value) },
   { label: 'Linux / macOS on a network that blocks SSH', hint: 'Tunnels over HTTPS (WebSocket) instead of SSH port 443.', cmd: websocketSetupCommand(reachBaseUrl.value) },
-  { label: 'Windows (PowerShell)', hint: 'Non-admin PowerShell installs for the current user only.', cmd: windowsSetupCommand(reachBaseUrl.value) },
+  // Windows enrollment is paused on the hub (windows_enrollment: false) until
+  // the Windows agent is verified on a real Windows machine.
 ])
 
 const existingSlugs = computed(() => new Set(machines.value.map(m => m.machine.slug)))

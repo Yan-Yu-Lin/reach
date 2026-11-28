@@ -131,8 +131,6 @@ require_agent_artifacts() {
     reach-agent_linux_armv7 \
     reach-agent_darwin_amd64 \
     reach-agent_darwin_arm64 \
-    reach-agent_windows_amd64.exe \
-    reach-agent_windows_arm64.exe \
     checksums.txt \
     manifest.json \
     manifest.json.minisig; do
@@ -705,8 +703,6 @@ if [ "$PUBLISH_AGENT_RELEASE" = 1 ] && [ -z "$ARTIFACT_DIR" ]; then
   build_agent "$ARTIFACT_DIR/reach-agent_linux_armv7" linux arm 7
   build_agent "$ARTIFACT_DIR/reach-agent_darwin_amd64" darwin amd64
   build_agent "$ARTIFACT_DIR/reach-agent_darwin_arm64" darwin arm64
-  build_agent "$ARTIFACT_DIR/reach-agent_windows_amd64.exe" windows amd64
-  build_agent "$ARTIFACT_DIR/reach-agent_windows_arm64.exe" windows arm64
   write_checksums "$ARTIFACT_DIR"
   create_manifest "$ARTIFACT_DIR"
   "$UV_BIN" run --script scripts/verify-release-artifacts.py \
@@ -1026,7 +1022,7 @@ if [ "$PUBLISH_AGENT_RELEASE" = 1 ]; then
   for artifact in \
     reach-agent_linux_amd64 reach-agent_linux_arm64 reach-agent_linux_386 \
     reach-agent_linux_armv6 reach-agent_linux_armv7 reach-agent_darwin_amd64 \
-    reach-agent_darwin_arm64 reach-agent_windows_amd64.exe reach-agent_windows_arm64.exe; do
+    reach-agent_darwin_arm64; do
     sudo install -m 0755 "$ARTIFACT_DIR/$artifact" "$AGENT_STAGING_DIR/$artifact"
   done
   sudo install -m 0644 "$ARTIFACT_DIR/checksums.txt" "$AGENT_STAGING_DIR/checksums.txt"

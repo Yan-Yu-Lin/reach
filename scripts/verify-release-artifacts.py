@@ -21,9 +21,8 @@ ASSET_NAMES = {
     "reach-agent_linux_armv7",
     "reach-agent_darwin_amd64",
     "reach-agent_darwin_arm64",
-    "reach-agent_windows_amd64.exe",
-    "reach-agent_windows_arm64.exe",
 }
+# No Windows assets: Windows enrollment is paused (see cmd/reach-release).
 
 
 def fail(message: str) -> None:
