@@ -16,7 +16,7 @@
 set -Eeuo pipefail
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 work="$(mktemp -d /tmp/reach-dfm-test.XXXXXX)"
-trap 'trash "$work" 2>/dev/null || true' EXIT
+trap 'trash "$work" /tmp/reach-agent-artifacts.test$$* 2>/dev/null || true' EXIT
 
 release="$(sed -n 's/^REACH_RELEASE_BRANCH="\(.*\)"$/\1/p' "$repo/scripts/release-gate.sh")"
 [ -n "$release" ] || { echo "FAIL: cannot read the release branch name"; exit 1; }
@@ -40,11 +40,11 @@ git clone -q -b "$release" "$work/origin.git" "$work/mover"
 log="$work/calls"
 bin="$work/bin"
 mkdir -p "$bin"
-export TEST_WORK="$work"
+export TEST_WORK="$work" TEST_PID=$$
 
 cat > "$work/fake-deploy-jason.sh" <<'EOF'
 #!/bin/bash
-env | grep -E '^REACH_(PUBLISH_AGENT_RELEASE|AGENT_ARTIFACT_DIR|AGENT_VERSION)=' | sort > "$TEST_WORK/remote-env"
+env | grep -E '^REACH_(PUBLISH_AGENT_RELEASE|AGENT_ARTIFACT_DIR|AGENT_VERSION|EXPECTED_SETUP_SHA256|EXPECTED_SETUP_PS1_SHA256)=' | sort > "$TEST_WORK/remote-env"
 EOF
 
 # TEST_MOVE_TIP=1: someone pushes to the release branch after the Mac checked
@@ -67,11 +67,34 @@ if [ "$2" = "bash -s" ]; then
   esac
   exit 0
 fi
-printf '/tmp/reach-agent-artifacts.X\n/tmp/reach-agent-artifacts.X.tar.gz\n'
+d="/tmp/reach-agent-artifacts.test$TEST_PID"; tar czf "$d.tar.gz" -T /dev/null; printf '%s\n%s\n' "$d" "$d.tar.gz"
 EOF
-for tool in scp go uv; do
+for tool in scp uv; do
   printf '#!/bin/bash\necho "%s $*" >> "$TEST_WORK/calls"\n' "$tool" > "$bin/$tool"
 done
+# go: records the call; render-setup writes two small scripts.
+cat > "$bin/go" <<'EOF2'
+#!/bin/bash
+echo "go $*" >> "$TEST_WORK/calls"
+if [ "$1" = build ]; then
+  prev=""; for a in "$@"; do [ "$prev" = -o ] && : > "$a"; prev="$a"; done
+fi
+if [ "$2" = ./cmd/reach-release ] && [ "$3" = render-setup ]; then
+  prev=""; for a in "$@"; do [ "$prev" = --out-dir ] && out="$a"; prev="$a"; done
+  mkdir -p "$out"; echo "rendered sh" > "$out/setup.sh"; echo "rendered ps1" > "$out/setup.ps1"
+fi
+EOF2
+# gh: release view fails (no such release) unless TEST_GH_EXISTS=1; download
+# returns the rendered setup.sh.
+cat > "$bin/gh" <<'EOF2'
+#!/bin/bash
+echo "gh $*" >> "$TEST_WORK/calls"
+case "$1 $2" in
+  "release view") [ "${TEST_GH_EXISTS:-0}" = 1 ]; exit $? ;;
+  "release download") echo "rendered sh"; exit 0 ;;
+esac
+exit 0
+EOF2
 printf '#!/bin/bash\nexit 0\n' > "$bin/trash"
 command -v flock >/dev/null || printf '#!/bin/bash\nexit 0\n' > "$bin/flock"
 chmod +x "$bin"/*
@@ -108,6 +131,30 @@ if run 1; then fail "publish without a signing key succeeded"; fi
 grep -q 'release signing key not found' "$work/out" || fail "publish=1 did not check the key"
 if grep -q 'bash -s' "$log"; then fail "publish=1 without key reached the hub"; fi
 echo "ok: REACH_PUBLISH_AGENT_RELEASE=1 still requires the signing key"
+
+# Stage 5 publish: setup scripts rendered on the Mac, published on GitHub
+# before anything reaches the hub, and their hashes handed to deploy-jason.
+mkdir -p "$work/home/.minisign"
+: > "$work/home/.minisign/reach-release.key"
+run 1 || fail "publish=1 with a key failed"
+grep -q '^gh release create agent-v' "$log" || fail "no GitHub release created"
+gh_line="$(grep -n '^gh release create' "$log" | cut -d: -f1)"
+scp_line="$(grep -n '^scp ' "$log" | cut -d: -f1)"
+hub_line="$(grep -n 'bash -s' "$log" | tail -1 | cut -d: -f1)"
+[ "$gh_line" -lt "$scp_line" ] && [ "$gh_line" -lt "$hub_line" ] || fail "GitHub release not published before the hub was touched"
+if grep -q 'windows' "$log"; then fail "a Windows agent was built"; fi
+grep -q -- '--go-version go1.26.1' "$log" || fail "release binaries not checked for the pinned Go version"
+want_sh="$(printf 'rendered sh\n' | shasum -a 256 | awk '{print $1}')"
+grep -qx "REACH_EXPECTED_SETUP_SHA256=$want_sh" "$work/remote-env" || fail "hub not given the rendered setup.sh hash"
+grep -qx 'REACH_PUBLISH_AGENT_RELEASE=1' "$work/remote-env" || fail "deploy-jason.sh not started with publish=1"
+echo "ok: publish=1 publishes the GitHub setup scripts first and pins their hash on the hub"
+
+if TEST_GH_EXISTS=1 run 1; then fail "an existing GitHub release was replaced"; fi
+grep -q 'already exists' "$work/out" || fail "existing release not explained"
+[ ! -s "$work/remote-env" ] || fail "existing GitHub release still started deploy-jason.sh"
+if grep -q '^scp ' "$log"; then fail "existing GitHub release: artifacts uploaded"; fi
+echo "ok: an existing GitHub release is never replaced"
+trash "$work/home/.minisign" 2>/dev/null || rm -r "$work/home/.minisign"
 
 # Only the release branch may deploy; REACH_ALLOW_BRANCH no longer exists.
 gitc checkout -q -b some-feature

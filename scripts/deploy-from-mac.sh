@@ -10,7 +10,14 @@ set -Eeuo pipefail
 #   0: no agent is built, signed, uploaded or published; the hub's current
 #      agent release, setup.sh/ps1 and latest pointers stay as they are.
 #   1: also build/sign every agent artifact locally, upload them and publish
-#      (Stage 5; needs the release signing key).
+#      (Stage 5; needs the release signing key). Linux and macOS agents only
+#      (Windows enrollment is paused). The setup scripts are rendered here,
+#      published as assets of the GitHub release agent-v<version> (the
+#      install origin that does not depend on the hub, daybreak P2-F)
+#      BEFORE the hub is touched, and the hub refuses to serve different
+#      bytes. Needs gh authenticated for Yan-Yu-Lin/reach.
+# REACH_PUBLIC_API_URL (default https://tunnels.arthurlin.dev) - API URL baked
+#   into the rendered setup scripts; must equal default_hub.api_url on the hub.
 
 cd "$(dirname "$0")/.."
 
@@ -103,7 +110,10 @@ fi
 AGENT_GO_VERSION="${REACH_AGENT_GO_VERSION:-go1.26.1}"
 case "$AGENT_GO_VERSION" in go1.[0-9]*.[0-9]*) ;; *) echo "[mac] ERROR: REACH_AGENT_GO_VERSION must look like go1.N.M" >&2; exit 1 ;; esac
 
+PUBLIC_API_URL="${REACH_PUBLIC_API_URL:-https://tunnels.arthurlin.dev}"
+GITHUB_REPO="${REACH_GITHUB_REPO:-Yan-Yu-Lin/reach}"
 if [ "$PUBLISH_AGENT_RELEASE" = 1 ]; then
+  command -v gh >/dev/null || { echo "[mac] ERROR: gh is required to publish the setup scripts on GitHub" >&2; exit 1; }
   [ -f "$RELEASE_KEY" ] || { echo "[mac] ERROR: release signing key not found at $RELEASE_KEY" >&2; exit 1; }
   echo "[mac] agent version: $AGENT_VERSION (will be published)"
 else
@@ -119,7 +129,7 @@ AGENT_TAR="${ARTIFACT_DIR}.tar.gz"
 REMOTE_ARTIFACT_DIR=""
 REMOTE_AGENT_TAR=""
 cleanup() {
-  trash "$ARTIFACT_DIR" "$AGENT_TAR" 2>/dev/null || true
+  trash "$ARTIFACT_DIR" "$AGENT_TAR" "$ARTIFACT_DIR.setup" 2>/dev/null || true
   git -C "$SOURCE_ROOT" worktree remove --force "$BUILD_WORKTREE" >/dev/null 2>&1 || true
   if [ -n "$REMOTE_ARTIFACT_DIR" ] && [ -n "$REMOTE_AGENT_TAR" ]; then
     ssh "$DEPLOY_HOST" "bash -s" -- "$REMOTE_ARTIFACT_DIR" "$REMOTE_AGENT_TAR" <<'REMOTE_CLEANUP' >/dev/null 2>&1 || true
@@ -164,6 +174,11 @@ if [ "$PUBLISH_AGENT_RELEASE" = 1 ]; then
   go run ./cmd/reach-release sign "${SIGN_ARGS[@]}" --manifest "$ARTIFACT_DIR/manifest.json" --out "$ARTIFACT_DIR/manifest.json.minisig" --trusted-comment "reach-agent version=$AGENT_VERSION commit=$DEPLOY_COMMIT"
   go run ./cmd/reach-release verify --manifest "$ARTIFACT_DIR/manifest.json" --artifacts-dir "$ARTIFACT_DIR" --go-version "$AGENT_GO_VERSION"
 
+  SETUP_DIR="$ARTIFACT_DIR.setup"
+  go run ./cmd/reach-release render-setup --manifest "$ARTIFACT_DIR/manifest.json" --api-url "$PUBLIC_API_URL" --out-dir "$SETUP_DIR"
+  SETUP_SH_SHA256="$(shasum -a 256 "$SETUP_DIR/setup.sh" | awk '{print $1}')"
+  SETUP_PS1_SHA256="$(shasum -a 256 "$SETUP_DIR/setup.ps1" | awk '{print $1}')"
+
   tar czf "$AGENT_TAR" -C "$ARTIFACT_DIR" .
 
   require_clean_product_tree
@@ -177,6 +192,22 @@ if [ "$PUBLISH_AGENT_RELEASE" = 1 ]; then
   case "$REMOTE_ARTIFACT_DIR" in /tmp/reach-agent-artifacts.*) ;; *) echo "[mac] ERROR: unsafe remote artifact directory" >&2; exit 1 ;; esac
   case "$REMOTE_AGENT_TAR" in /tmp/reach-agent-artifacts.*.tar.gz) ;; *) echo "[mac] ERROR: unsafe remote artifact tar" >&2; exit 1 ;; esac
 
+  # Publish the independent install origin first: if this fails, nothing
+  # on the hub has changed. The release is created at the deployed commit;
+  # an existing release of the same version is never overwritten.
+  RELEASE_TAG="agent-v${AGENT_VERSION}"
+  if gh release view "$RELEASE_TAG" -R "$GITHUB_REPO" >/dev/null 2>&1; then
+    echo "[mac] ERROR: GitHub release $RELEASE_TAG already exists; refusing to replace it" >&2
+    exit 1
+  fi
+  echo "[mac] publishing setup scripts as GitHub release ${RELEASE_TAG}..."
+  gh release create "$RELEASE_TAG" -R "$GITHUB_REPO" --target "$DEPLOY_COMMIT" \
+    --title "reach-agent ${AGENT_VERSION}" \
+    --notes "Setup scripts for reach-agent ${AGENT_VERSION} (commit ${DEPLOY_COMMIT}). setup.sh sha256 ${SETUP_SH_SHA256}; setup.ps1 sha256 ${SETUP_PS1_SHA256}. The agent binaries and signed manifest are served by ${PUBLIC_API_URL}; setup.sh verifies them with the release key embedded in it." \
+    "$SETUP_DIR/setup.sh" "$SETUP_DIR/setup.ps1" "$ARTIFACT_DIR/manifest.json" "$ARTIFACT_DIR/manifest.json.minisig"
+  gh_sh="$(gh release download "$RELEASE_TAG" -R "$GITHUB_REPO" -p setup.sh -O - | shasum -a 256 | awk '{print $1}')"
+  [ "$gh_sh" = "$SETUP_SH_SHA256" ] || { echo "[mac] ERROR: GitHub serves a different setup.sh than was rendered" >&2; exit 1; }
+
   echo "[mac] uploading signed agent artifacts to ${DEPLOY_HOST}..."
   scp "$AGENT_TAR" "${DEPLOY_HOST}:${REMOTE_AGENT_TAR}"
 else
@@ -188,7 +219,7 @@ fi
 # runs that commit's deployment script. No source files are copied from the Mac.
 INSTALL_REACHD_UNIT="${REACH_INSTALL_REACHD_UNIT:-0}"
 case "$INSTALL_REACHD_UNIT" in 0|1) ;; *) echo "[mac] ERROR: REACH_INSTALL_REACHD_UNIT must be 0 or 1" >&2; exit 1 ;; esac
-ssh "${DEPLOY_HOST}" "bash -s" -- "$DEPLOY_COMMIT" "$REACH_RELEASE_BRANCH" "${REMOTE_ARTIFACT_DIR:--}" "${REMOTE_AGENT_TAR:--}" "$AGENT_VERSION" "$INSTALL_REACHD_UNIT" "$PUBLISH_AGENT_RELEASE" <<'REMOTE_DEPLOY'
+ssh "${DEPLOY_HOST}" "bash -s" -- "$DEPLOY_COMMIT" "$REACH_RELEASE_BRANCH" "${REMOTE_ARTIFACT_DIR:--}" "${REMOTE_AGENT_TAR:--}" "$AGENT_VERSION" "$INSTALL_REACHD_UNIT" "$PUBLISH_AGENT_RELEASE" "${SETUP_SH_SHA256:--}" "${SETUP_PS1_SHA256:--}" <<'REMOTE_DEPLOY'
 set -Eeuo pipefail
 deploy_commit="$1"
 release_branch="$2"
@@ -197,6 +228,9 @@ artifact_tar="$4"
 agent_version="$5"
 install_reachd_unit="$6"
 publish_agent_release="$7"
+setup_sh_sha256="$8"
+setup_ps1_sha256="$9"
+case "$setup_sh_sha256$setup_ps1_sha256" in *[!0-9a-f-]*) echo "[mac] ERROR: bad setup script hash" >&2; exit 1 ;; esac
 case "$release_branch" in release/*) ;; *) echo "[mac] ERROR: bad release branch" >&2; exit 1 ;; esac
 case "$publish_agent_release" in 0|1) ;; *) echo "[mac] ERROR: bad publish flag" >&2; exit 1 ;; esac
 cleanup_remote() {
@@ -271,6 +305,8 @@ if [ "$publish_agent_release" = 1 ]; then
   REACH_PUBLISH_AGENT_RELEASE=1 \
   REACH_AGENT_VERSION="$agent_version" \
   REACH_AGENT_ARTIFACT_DIR="$artifact_dir" \
+  REACH_EXPECTED_SETUP_SHA256="$setup_sh_sha256" \
+  REACH_EXPECTED_SETUP_PS1_SHA256="$setup_ps1_sha256" \
   REACH_DEPLOY_LOCK_HELD=1 \
   REACH_INSTALL_REACHD_UNIT="$install_reachd_unit" \
   CGO_ENABLED=0 \
@@ -287,6 +323,8 @@ REMOTE_DEPLOY
 
 if [ "$PUBLISH_AGENT_RELEASE" = 1 ]; then
   echo "[mac] done. Published reach-agent v${AGENT_VERSION}."
+  echo "[mac] install line (independent origin):"
+  echo "  curl -fsSL https://github.com/${GITHUB_REPO}/releases/download/agent-v${AGENT_VERSION}/setup.sh | bash -s -- --name NAME --token '<code>' --yes"
 else
   echo "[mac] done. Server-only deploy; agent release unchanged."
 fi

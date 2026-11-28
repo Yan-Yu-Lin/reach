@@ -1045,25 +1045,25 @@ if [ "$PUBLISH_AGENT_RELEASE" = 1 ]; then
     http://*|https://*) ;;
     *) echo "[deploy] ERROR: invalid Reach API URL: $CONFIG_API_URL" >&2; false ;;
   esac
-  CONFIG_API_URL_SED="$(printf '%s' "$CONFIG_API_URL" | sed 's/[&|\\]/\\&/g')"
-  AGENT_VERSION_SED="$(printf '%s' "$AGENT_VERSION" | sed 's/[&|\\]/\\&/g')"
-  # Pin the agent hashes from the signature-verified manifest into setup.sh
-  # for targets without minisign/OpenSSL 3 (daybreak P1-5).
-  PINNED_SHA256S="$(go run ./cmd/reach-release pins --manifest "$ARTIFACT_DIR/manifest.json")"
-  case "$PINNED_SHA256S" in *[!A-Za-z0-9_.=\ -]*|'') echo "[deploy] ERROR: invalid pinned hashes" >&2; false ;; esac
-  sed \
-    -e "s|^REACH_AGENT_VERSION=.*|REACH_AGENT_VERSION=\"\${REACH_AGENT_VERSION:-${AGENT_VERSION_SED}}\"|" \
-    -e "s|^API_URL=.*|API_URL=\"\${REACH_API_URL:-${CONFIG_API_URL_SED}}\"|" \
-    -e "s|^REACH_PINNED_VERSION=.*|REACH_PINNED_VERSION=\"${AGENT_VERSION_SED}\"|" \
-    -e "s|^REACH_PINNED_SHA256S=.*|REACH_PINNED_SHA256S=\"${PINNED_SHA256S}\"|" \
-    -e "s|https://tunnels.your-domain.example|${CONFIG_API_URL_SED}|g" \
-    setup.sh > /tmp/reach-setup.sh
-  sed \
-    -e "s|\"https://tunnels.your-domain.example\"|\"${CONFIG_API_URL_SED}\"|g" \
-    -e "s|\"0.1.0-alpha\"|\"${AGENT_VERSION_SED}\"|g" \
-    -e "s|^\\\$ReachPinnedVersion = .*|\\\$ReachPinnedVersion = '${AGENT_VERSION_SED}'|" \
-    -e "s|^\\\$ReachPinnedSha256s = .*|\\\$ReachPinnedSha256s = '${PINNED_SHA256S}'|" \
-    setup.ps1 > /tmp/reach-setup.ps1
+  # Render the setup scripts deterministically from the signed manifest
+  # (pins agent hashes for targets without minisign/OpenSSL 3, daybreak
+  # P1-5). The Mac renders the same bytes and publishes them on GitHub as
+  # the independent install origin (daybreak P2-F); when it passes their
+  # hashes, the hub refuses to publish anything else.
+  SETUP_RENDER_DIR="$(mktemp -d)"
+  go run ./cmd/reach-release render-setup --manifest "$ARTIFACT_DIR/manifest.json" --api-url "$CONFIG_API_URL" --out-dir "$SETUP_RENDER_DIR"
+  mv -f "$SETUP_RENDER_DIR/setup.sh" /tmp/reach-setup.sh
+  mv -f "$SETUP_RENDER_DIR/setup.ps1" /tmp/reach-setup.ps1
+  rmdir "$SETUP_RENDER_DIR"
+  if [ -n "${REACH_EXPECTED_SETUP_SHA256:-}" ] || [ -n "${REACH_EXPECTED_SETUP_PS1_SHA256:-}" ]; then
+    got_sh="$(sha256sum /tmp/reach-setup.sh | awk '{print $1}')"
+    got_ps1="$(sha256sum /tmp/reach-setup.ps1 | awk '{print $1}')"
+    if [ "$got_sh" != "${REACH_EXPECTED_SETUP_SHA256:-}" ] || [ "$got_ps1" != "${REACH_EXPECTED_SETUP_PS1_SHA256:-}" ]; then
+      echo "[deploy] ERROR: setup scripts rendered on the hub differ from the ones the Mac rendered and published" >&2
+      false
+    fi
+    echo "[deploy] setup scripts match the Mac-rendered release copies"
+  fi
   grep -Fq "$CONFIG_API_URL" /tmp/reach-setup.sh
   grep -Fq "$CONFIG_API_URL" /tmp/reach-setup.ps1
   grep -Fq "$AGENT_VERSION" /tmp/reach-setup.sh

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -40,6 +41,8 @@ func run(args []string) error {
 		return keygenCommand(args[1:])
 	case "pins":
 		return pinsCommand(args[1:])
+	case "render-setup":
+		return renderSetupCommand(args[1:])
 	case "help", "--help", "-h":
 		usage()
 		return nil
@@ -285,18 +288,139 @@ func pinsCommand(args []string) error {
 	if err := json.Unmarshal(b, &m); err != nil {
 		return err
 	}
+	pins, err := releasePins(m)
+	if err != nil {
+		return err
+	}
+	fmt.Println(pins)
+	return nil
+}
+
+// releasePins returns "asset=sha256 ..." from a manifest.
+func releasePins(m releaseManifest) (string, error) {
 	var pins []string
 	for _, target := range releaseTargets {
 		a, ok := m.Assets[target.Name]
 		if !ok || len(a.SHA256) != 64 {
-			return fmt.Errorf("manifest has no valid hash for %s", target.Name)
+			return "", fmt.Errorf("manifest has no valid hash for %s", target.Name)
 		}
 		if _, err := hex.DecodeString(a.SHA256); err != nil {
-			return fmt.Errorf("invalid hash for %s", target.Name)
+			return "", fmt.Errorf("invalid hash for %s", target.Name)
 		}
 		pins = append(pins, target.Name+"="+strings.ToLower(a.SHA256))
 	}
-	fmt.Println(strings.Join(pins, " "))
+	return strings.Join(pins, " "), nil
+}
+
+var (
+	renderVersionRE = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z.+_-]{0,127}$`)
+	renderAPIURLRE  = regexp.MustCompile(`^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$`)
+)
+
+// renderSetupScripts fills the release version, API URL and pinned agent
+// hashes into setup.sh / setup.ps1. It is deterministic, so the operator's
+// Mac and the hub render byte-identical scripts from the same signed
+// manifest; the hub refuses to publish if its copy differs, and the same
+// bytes are published on GitHub as the independent install origin
+// (daybreak P2-F).
+func renderSetupScripts(m releaseManifest, apiURL string, setupSH, setupPS1 []byte) (sh, ps1 []byte, err error) {
+	if !renderVersionRE.MatchString(m.Version) {
+		return nil, nil, fmt.Errorf("unsafe version %q", m.Version)
+	}
+	apiURL = strings.TrimRight(apiURL, "/")
+	if !renderAPIURLRE.MatchString(apiURL) || apiURL == "https://tunnels.your-domain.example" {
+		return nil, nil, fmt.Errorf("API URL must be a real https URL: %q", apiURL)
+	}
+	pins, err := releasePins(m)
+	if err != nil {
+		return nil, nil, err
+	}
+	replaceLine := func(text, prefix, line string) (string, error) {
+		lines := strings.Split(text, "\n")
+		n := 0
+		for i, l := range lines {
+			if strings.HasPrefix(l, prefix) {
+				lines[i] = line
+				n++
+			}
+		}
+		if n != 1 {
+			return "", fmt.Errorf("expected exactly one line starting with %q, found %d", prefix, n)
+		}
+		return strings.Join(lines, "\n"), nil
+	}
+	t := string(setupSH)
+	for _, r := range [][2]string{
+		{"REACH_AGENT_VERSION=", `REACH_AGENT_VERSION="${REACH_AGENT_VERSION:-` + m.Version + `}"`},
+		{"API_URL=", `API_URL="${REACH_API_URL:-` + apiURL + `}"`},
+		{"REACH_PINNED_VERSION=", `REACH_PINNED_VERSION="` + m.Version + `"`},
+		{"REACH_PINNED_SHA256S=", `REACH_PINNED_SHA256S="` + pins + `"`},
+	} {
+		if t, err = replaceLine(t, r[0], r[1]); err != nil {
+			return nil, nil, fmt.Errorf("setup.sh: %w", err)
+		}
+	}
+	t = strings.ReplaceAll(t, "https://tunnels.your-domain.example", apiURL)
+	p := string(setupPS1)
+	if !strings.Contains(p, `"https://tunnels.your-domain.example"`) || !strings.Contains(p, `"0.1.0-alpha"`) {
+		return nil, nil, fmt.Errorf("setup.ps1: placeholders not found")
+	}
+	p = strings.ReplaceAll(p, `"https://tunnels.your-domain.example"`, `"`+apiURL+`"`)
+	p = strings.ReplaceAll(p, `"0.1.0-alpha"`, `"`+m.Version+`"`)
+	for _, r := range [][2]string{
+		{"$ReachPinnedVersion = ", "$ReachPinnedVersion = '" + m.Version + "'"},
+		{"$ReachPinnedSha256s = ", "$ReachPinnedSha256s = '" + pins + "'"},
+	} {
+		if p, err = replaceLine(p, r[0], r[1]); err != nil {
+			return nil, nil, fmt.Errorf("setup.ps1: %w", err)
+		}
+	}
+	return []byte(t), []byte(p), nil
+}
+
+func renderSetupCommand(args []string) error {
+	fs := flag.NewFlagSet("render-setup", flag.ContinueOnError)
+	manifestPath := fs.String("manifest", "", "verified manifest.json")
+	apiURL := fs.String("api-url", "", "public Reach API URL baked into the scripts")
+	setupSH := fs.String("setup-sh", "setup.sh", "setup.sh template")
+	setupPS1 := fs.String("setup-ps1", "setup.ps1", "setup.ps1 template")
+	outDir := fs.String("out-dir", "", "directory for the rendered setup.sh and setup.ps1")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *manifestPath == "" || *outDir == "" {
+		return fmt.Errorf("--manifest and --out-dir are required")
+	}
+	b, err := os.ReadFile(*manifestPath)
+	if err != nil {
+		return err
+	}
+	var m releaseManifest
+	if err := json.Unmarshal(b, &m); err != nil {
+		return err
+	}
+	shIn, err := os.ReadFile(*setupSH)
+	if err != nil {
+		return err
+	}
+	psIn, err := os.ReadFile(*setupPS1)
+	if err != nil {
+		return err
+	}
+	sh, ps1, err := renderSetupScripts(m, *apiURL, shIn, psIn)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(*outDir, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(*outDir, "setup.sh"), sh, 0o644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(*outDir, "setup.ps1"), ps1, 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("rendered setup.sh and setup.ps1 for %s (%s) in %s\n", m.Version, *apiURL, *outDir)
 	return nil
 }
 
@@ -407,6 +531,7 @@ Usage:
   reach-release sign --manifest manifest.json [--key ~/.minisign/reach-release.key] [--password-file FILE]
   reach-release verify --manifest manifest.json [--signature manifest.json.minisig] [--artifacts-dir DIR] [--go-version goX.Y.Z] [--public-key KEY]
   reach-release pins --manifest manifest.json
+  reach-release render-setup --manifest manifest.json --api-url URL --out-dir DIR [--setup-sh setup.sh] [--setup-ps1 setup.ps1]
   reach-release keygen [--key ~/.minisign/reach-release.key] [--pub ~/.minisign/reach-release.pub] [--password-file FILE]
 `)
 }

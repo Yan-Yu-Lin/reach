@@ -12,9 +12,20 @@ function base(url: string) {
   return url.replace(/\/+$/, '')
 }
 
+// setup.sh is published as a GitHub release asset by the agent release
+// (daybreak P2-F): the script that runs as root on a target then does not
+// come from the hub, so a compromised hub cannot swap it. The hub URL is
+// baked into that script; `url` is only used when the API is not the
+// default one, via --api-url.
+export const SETUP_SH_URL = 'https://github.com/Yan-Yu-Lin/reach/releases/latest/download/setup.sh'
+
+function apiFlag(url: string) {
+  return url ? ` --api-url ${base(url)}` : ''
+}
+
 /** Fresh install. setup.sh finds sudo by itself and falls back to a user-mode install. */
 export function setupCommand(url: string) {
-  return `curl -fsSL ${base(url)}/setup.sh | bash -s -- --yes`
+  return `curl -fsSL ${SETUP_SH_URL} | bash -s -- --yes${apiFlag(url)}`
 }
 
 /** For networks that block SSH: tunnel over HTTPS (WebSocket) instead. Not about sudo. */
@@ -30,7 +41,7 @@ function shellAction(url: string, m: MachineLike, flag: '--repair' | '--uninstal
   if (isWindows(m)) return `iex "& { $(irm ${base(url)}/setup.ps1) } ${psFlag}"`
   // A user-mode agent lives in the user's home; running it through sudo would look in /root.
   const sudo = m.mode === 'user' ? '' : 'sudo '
-  return `curl -fsSL ${base(url)}/setup.sh | ${sudo}bash -s -- ${flag}`
+  return `curl -fsSL ${SETUP_SH_URL} | ${sudo}bash -s -- ${flag}${apiFlag(url)}`
 }
 
 export function repairCommandFor(url: string, m: MachineLike) {

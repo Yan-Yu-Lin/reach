@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { RequestRow } from '../app/composables/useReachApi'
-import { repairCommandFor, setupCommand, uninstallCommandFor, websocketSetupCommand } from '../app/utils/commands'
+import { SETUP_SH_URL, repairCommandFor, setupCommand, uninstallCommandFor, websocketSetupCommand } from '../app/utils/commands'
 import { requestSlug, requestWarnings } from '../app/utils/requests'
 
 const URL = 'https://tunnels.example.com'
@@ -20,13 +20,18 @@ describe('copied commands (A3)', () => {
   })
 
   it('matches the README forms', () => {
-    expect(repairCommandFor(URL, { mode: 'system' })).toBe(`curl -fsSL ${URL}/setup.sh | sudo bash -s -- --repair`)
-    expect(uninstallCommandFor(URL, { mode: 'system' })).toBe(`curl -fsSL ${URL}/setup.sh | sudo bash -s -- --uninstall`)
-    expect(websocketSetupCommand(URL)).toBe(`curl -fsSL ${URL}/setup.sh | bash -s -- --yes --transport websocket`)
+    expect(repairCommandFor(URL, { mode: 'system' })).toBe(`curl -fsSL ${SETUP_SH_URL} | sudo bash -s -- --repair --api-url ${URL}`)
+    expect(uninstallCommandFor(URL, { mode: 'system' })).toBe(`curl -fsSL ${SETUP_SH_URL} | sudo bash -s -- --uninstall --api-url ${URL}`)
+    expect(websocketSetupCommand(URL)).toBe(`curl -fsSL ${SETUP_SH_URL} | bash -s -- --yes --api-url ${URL} --transport websocket`)
   })
 
   it('does not run a user-mode repair through sudo', () => {
-    expect(repairCommandFor(URL, { mode: 'user' })).toBe(`curl -fsSL ${URL}/setup.sh | bash -s -- --repair`)
+    expect(repairCommandFor(URL, { mode: 'user' })).toBe(`curl -fsSL ${SETUP_SH_URL} | bash -s -- --repair --api-url ${URL}`)
+  })
+
+  it('fetches setup.sh from the GitHub release, not the hub (P2-F)', () => {
+    expect(setupCommand(URL)).toMatch(/^curl -fsSL https:\/\/github\.com\/Yan-Yu-Lin\/reach\/releases\/latest\/download\/setup\.sh \|/)
+    expect(setupCommand(URL)).not.toContain(`${URL}/setup.sh`)
   })
 
   it('uses PowerShell for Windows machines', () => {
