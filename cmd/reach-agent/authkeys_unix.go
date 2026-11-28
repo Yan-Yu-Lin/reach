@@ -181,7 +181,19 @@ func writeAuthorizedKeysFile(authFile string, acct keyFileAccount, content []byt
 	if _, err := f.Write(content); err != nil {
 		return err
 	}
-	if err := f.Chmod(0o600); err != nil {
+	mode := os.FileMode(0o600)
+	if acct.GroupReader != "" && uid < 0 {
+		_, g := lookupUIDGID(acct.GroupReader)
+		readGID, err := strconv.Atoi(g)
+		if g == "" || err != nil {
+			return fmt.Errorf("unknown group reader %q for %s", acct.GroupReader, authFile)
+		}
+		if err := f.Chown(-1, readGID); err != nil {
+			return err
+		}
+		mode = 0o640
+	}
+	if err := f.Chmod(mode); err != nil {
 		return err
 	}
 	if uid >= 0 {

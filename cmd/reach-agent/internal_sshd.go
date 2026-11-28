@@ -23,6 +23,14 @@ import (
 	cryptossh "golang.org/x/crypto/ssh"
 )
 
+// sessionAccount is the account internal-sshd runs sessions as after it
+// dropped privileges; nil means "this process's own account".
+type sessionAccount struct {
+	name, home, shell string
+	uid, gid          uint32
+	groups            []uint32
+}
+
 type internalSSHDOptions struct {
 	Port        int
 	AuthFile    string
@@ -67,24 +75,48 @@ func internalSSHDCommand(ctx context.Context, args []string) error {
 }
 
 func runInternalSSHD(ctx context.Context, opt internalSSHDOptions) error {
+	// Privileged setup first (host key, listener), then drop to the session
+	// user before any SSH packet is parsed (daybreak round 3 P2-D).
 	signer, err := loadInternalHostKey(opt.HostKeyPath)
 	if err != nil {
 		return err
 	}
-	authorized, err := loadAuthorizedKeys(opt.AuthFile)
+	addr := fmt.Sprintf("127.0.0.1:%d", opt.Port)
+	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
+	// The key file is re-read on every login (sync_keys edits it), but the
+	// dropped process cannot traverse the root-only data dir: keep a handle
+	// on the key directory, opened while still privileged.
+	keys, err := openAuthorizedKeysSource(opt.AuthFile)
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
+	account, err := dropInternalSSHDPrivileges(opt.RunAs)
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
+	// Read the keys only after the drop: if the dropped process cannot read
+	// them, fail now instead of serving as root.
+	authorized, err := loadAuthorizedKeysWith(keys)
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
 	if len(authorized) == 0 {
+		_ = ln.Close()
 		return fmt.Errorf("no authorized public keys in %s", opt.AuthFile)
 	}
 
 	srv := &gliderssh.Server{
-		Addr: fmt.Sprintf("127.0.0.1:%d", opt.Port),
+		Addr: addr,
 		PublicKeyHandler: func(_ gliderssh.Context, key gliderssh.PublicKey) bool {
 			// Reload on each auth attempt so later sync_keys updates take effect
 			// without needing a restart. The file is tiny in Reach's single-user mode.
-			authorized, err := loadAuthorizedKeys(opt.AuthFile)
+			authorized, err := loadAuthorizedKeysWith(keys)
 			if err != nil {
 				log.Printf("internal-sshd load authorized_keys failed: %v", err)
 				return false
@@ -98,15 +130,11 @@ func runInternalSSHD(ctx context.Context, opt internalSSHDOptions) error {
 					_ = s.Exit(1)
 				}
 			}()
-			handleShellSession(s, opt.Shell, opt.RunAs)
+			handleShellSession(s, opt.Shell, account)
 		},
 	}
 	srv.AddHostKey(signer)
 
-	ln, err := net.Listen("tcp", srv.Addr)
-	if err != nil {
-		return err
-	}
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -137,11 +165,19 @@ func loadInternalHostKey(path string) (gliderssh.Signer, error) {
 }
 
 func loadAuthorizedKeys(path string) ([]gliderssh.PublicKey, error) {
-	f, err := os.Open(path)
+	return loadAuthorizedKeysWith(func() (*os.File, error) { return os.Open(path) })
+}
+
+// authorizedKeysSource opens the current authorized_keys file.
+type authorizedKeysSource func() (*os.File, error)
+
+func loadAuthorizedKeysWith(open authorizedKeysSource) ([]gliderssh.PublicKey, error) {
+	f, err := open()
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	path := f.Name()
 
 	var keys []gliderssh.PublicKey
 	scanner := bufio.NewScanner(f)

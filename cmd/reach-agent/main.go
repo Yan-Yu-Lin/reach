@@ -1120,6 +1120,17 @@ func (d *Daemon) startInternalSSHD(ctx context.Context) error {
 	if ls.Port == 0 || ls.AuthFile == "" || ls.HostKeyPath == "" {
 		return errors.New("internal-sshd not fully configured")
 	}
+	if ls.RunAs != "" && os.Geteuid() == 0 {
+		// The internal-sshd drops to RunAs and re-reads authorized_keys as
+		// that account: make sure the directory and file allow it (also for
+		// files written before the drop existed).
+		if err := shareInternalSSHDDir(filepath.Dir(ls.AuthFile), ls.RunAs); err != nil {
+			return fmt.Errorf("prepare internal-sshd directory: %w", err)
+		}
+		if err := d.editAuthorizedKeys(func(lines []string) []string { return lines }); err != nil {
+			return fmt.Errorf("prepare internal-sshd authorized_keys: %w", err)
+		}
+	}
 	args := []string{"internal-sshd", "--port", strconv.Itoa(ls.Port), "--auth-file", ls.AuthFile, "--host-key", ls.HostKeyPath}
 	if ls.RunAs != "" {
 		args = append(args, "--run-as", ls.RunAs)
@@ -1321,7 +1332,11 @@ func (d *Daemon) syncKeys(keys []DesiredPubkey, enabled bool) error {
 func (d *Daemon) authKeysAccount() keyFileAccount {
 	system := d.cfg.Install.Mode == "system"
 	chown := system && os.Geteuid() == 0 && !d.cfg.LocalSSH.UserSSHD && !d.cfg.LocalSSH.InternalSSHD
-	return keyFileAccount{User: d.cfg.LocalSSH.TargetUser, Chown: chown, Strict: system}
+	acct := keyFileAccount{User: d.cfg.LocalSSH.TargetUser, Chown: chown, Strict: system}
+	if d.cfg.LocalSSH.InternalSSHD && d.cfg.LocalSSH.RunAs != "" && os.Geteuid() == 0 {
+		acct.GroupReader = d.cfg.LocalSSH.RunAs
+	}
+	return acct
 }
 
 func (d *Daemon) installedKeyFingerprints() []string {

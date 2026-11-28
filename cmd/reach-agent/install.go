@@ -250,7 +250,7 @@ func installCommand(ctx context.Context, args []string) error {
 	if plan.InternalSSHD {
 		supportedAdminKeyTypes = internalSSHDSupportedKeyTypes
 	}
-	if err := installAdminKeys(plan.AuthFile, opt.TargetUser, prov, opt.InstallMode == "system" && plan.Mode != "user-sshd", supportedAdminKeyTypes, plan.InternalSSHD); err != nil {
+	if err := installAdminKeys(plan.AuthFile, opt.TargetUser, prov, opt.InstallMode == "system" && plan.Mode != "user-sshd" && !plan.InternalSSHD, supportedAdminKeyTypes, plan.InternalSSHD, plan.RunAs); err != nil {
 		return err
 	}
 	wsPath := ""
@@ -548,17 +548,41 @@ func prepareInternalSSHD(_ context.Context, opt installOptions, _ SSHCompatConfi
 	}
 	authFile := filepath.Join(dir, "authorized_keys")
 	logPath := filepath.Join(dir, "sshd.log")
+	runAs := internalSSHDRunAs(opt)
+	if runAs != "" {
+		// The dropped internal-sshd must be able to search this directory
+		// (and only this one) to re-read authorized_keys.
+		if err := shareInternalSSHDDir(dir, runAs); err != nil {
+			return localSSHPlan{}, err
+		}
+	}
 	fmt.Printf("[reach] using reach-agent internal ssh server on 127.0.0.1:%d (shell only; no sftp; loopback-only)\n", port)
-	return localSSHPlan{Mode: "internal-sshd", LocalPort: port, AuthFile: authFile, InternalSSHD: true, HostKeyPath: hostKey, SSHDLog: logPath, RunAs: internalSSHDRunAs(opt)}, nil
+	return localSSHPlan{Mode: "internal-sshd", LocalPort: port, AuthFile: authFile, InternalSSHD: true, HostKeyPath: hostKey, SSHDLog: logPath, RunAs: runAs}, nil
 }
 
 // internalSSHDRunAs: a root (system) agent must not hand operators a root
 // shell through internal-sshd; sessions run as the target user instead.
+//
+// A target user that is root gets no run_as: the operator asked for root on
+// this machine, and lookupRunAs refuses root, so every session used to be
+// rejected on a root-only host without sshd (e.g. a minimal VM guest).
 func internalSSHDRunAs(opt installOptions) string {
-	if opt.InstallMode == "system" && runtime.GOOS != "windows" {
+	if opt.InstallMode == "system" && runtime.GOOS != "windows" && !isRootAccount(opt.TargetUser) {
 		return opt.TargetUser
 	}
 	return ""
+}
+
+// isRootAccount: the named account has uid 0.
+func isRootAccount(name string) bool {
+	if name == "" {
+		return false
+	}
+	if name == "root" {
+		return true
+	}
+	uid, _ := lookupUIDGID(name)
+	return uid == "0"
 }
 
 func findSSHD() string {
@@ -747,7 +771,7 @@ func knownHostsContainType(keys []string, keyType string) bool {
 	return false
 }
 
-func installAdminKeys(authFile, user string, prov provisionResponse, chownFiles bool, supportedKeyTypes []string, bareKeys bool) error {
+func installAdminKeys(authFile, user string, prov provisionResponse, chownFiles bool, supportedKeyTypes []string, bareKeys bool, groupReader ...string) error {
 	if len(prov.AdminPubkeys) == 0 {
 		return fmt.Errorf("API returned no admin public keys")
 	}
@@ -805,7 +829,11 @@ func installAdminKeys(authFile, user string, prov provisionResponse, chownFiles 
 		}
 		return fmt.Errorf("none of the admin public keys are supported by this %s; supported=%s. %s", serverName, strings.Join(supportedKeyTypes, ","), advice)
 	}
-	if err := writeAuthorizedKeysFile(authFile, keyFileAccount{User: user, Chown: chownFiles, Strict: chownFiles}, []byte(b.String())); err != nil {
+	acct := keyFileAccount{User: user, Chown: chownFiles, Strict: chownFiles}
+	if len(groupReader) > 0 {
+		acct.GroupReader = groupReader[0]
+	}
+	if err := writeAuthorizedKeysFile(authFile, acct, []byte(b.String())); err != nil {
 		return err
 	}
 	return applyAuthorizedKeysPermissions(authFile, user, chownFiles)
@@ -1744,7 +1772,11 @@ func removeAuthorizedKeyMarker(env map[string]string) {
 func authKeysAccountFromEnv(env map[string]string) keyFileAccount {
 	system := env["INSTALL_MODE"] == "system"
 	chown := system && os.Geteuid() == 0 && env["LOCAL_SSH_MODE"] != "user-sshd" && env["LOCAL_SSH_MODE"] != "internal-sshd"
-	return keyFileAccount{User: env["TARGET_USER_NAME"], Chown: chown, Strict: system}
+	acct := keyFileAccount{User: env["TARGET_USER_NAME"], Chown: chown, Strict: system}
+	if env["LOCAL_SSH_MODE"] == "internal-sshd" && system && os.Geteuid() == 0 && runtime.GOOS != "windows" && !isRootAccount(env["TARGET_USER_NAME"]) {
+		acct.GroupReader = env["TARGET_USER_NAME"]
+	}
+	return acct
 }
 
 func removePID(path string) {

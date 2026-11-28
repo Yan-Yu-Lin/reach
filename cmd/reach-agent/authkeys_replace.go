@@ -21,6 +21,11 @@ type keyFileAccount struct {
 	// Strict: on Windows, a failure to set the DACL aborts the write (system
 	// installs). Per-user installs treat it as best effort, as before.
 	Strict bool
+	// GroupReader (Unix): keep the file owned by root but readable by this
+	// account's primary group (root:<gid> 0640). Used for a root agent's
+	// internal-sshd, which reads the file after dropping to that account
+	// (daybreak round 3 P2-D).
+	GroupReader string
 }
 
 // aclApplier sets the final security descriptor on a not-yet-visible file.

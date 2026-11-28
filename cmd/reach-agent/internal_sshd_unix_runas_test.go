@@ -3,6 +3,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"os/user"
@@ -35,9 +36,19 @@ func TestLookupRunAsRefusesRoot(t *testing.T) {
 	}
 }
 
-// Run the real session code path as root when available (CI/containers);
-// on a developer Mac this is skipped.
-func TestRunAsDropsPrivilegesWhenRoot(t *testing.T) {
+// The real privilege drop, in a child process (set*id cannot be undone in
+// the test binary). Needs root, so it runs in the Linux container lab.
+func TestDropInternalSSHDPrivilegesWhenRoot(t *testing.T) {
+	if os.Getenv("REACH_DROP_CHILD") == "1" {
+		u := os.Getenv("REACH_DROP_USER")
+		acct, err := dropInternalSSHDPrivileges(u)
+		if err != nil {
+			fmt.Println("ERR", err)
+			os.Exit(3)
+		}
+		fmt.Println("UID", os.Getuid(), os.Geteuid(), os.Getgid(), acct.name)
+		os.Exit(0)
+	}
 	if os.Geteuid() != 0 {
 		t.Skip("requires root")
 	}
@@ -45,17 +56,25 @@ func TestRunAsDropsPrivilegesWhenRoot(t *testing.T) {
 	if err != nil {
 		t.Skip("no nobody user")
 	}
-	c, err := lookupRunAs(u.Username)
+	cmd := exec.Command(os.Args[0], "-test.run", "^TestDropInternalSSHDPrivilegesWhenRoot$")
+	cmd.Env = append(os.Environ(), "REACH_DROP_CHILD=1", "REACH_DROP_USER="+u.Username)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("child: %v\n%s", err, out)
 	}
-	cmd := exec.Command("/usr/bin/id", "-u")
-	cmd.SysProcAttr = runAsSysProcAttr(c)
-	out, err := cmd.Output()
-	if err != nil {
-		t.Fatal(err)
+	want := fmt.Sprintf("UID %s %s %s %s", u.Uid, u.Uid, u.Gid, u.Username)
+	if !strings.Contains(string(out), want) {
+		t.Fatalf("child printed %q, want %q", out, want)
 	}
-	if strings.TrimSpace(string(out)) != u.Uid {
-		t.Fatalf("ran as uid %s, want %s", out, u.Uid)
+}
+
+// A root target user means no drop at all (and sessions are allowed).
+func TestDropToRootIsNoDrop(t *testing.T) {
+	acct, err := dropInternalSSHDPrivileges("root")
+	if err != nil || acct != nil {
+		t.Fatalf("drop to root = %v, %v", acct, err)
+	}
+	if got := internalSSHDRunAs(installOptions{InstallMode: "system", TargetUser: "root"}); got != "" {
+		t.Fatalf("system install for root got run_as %q", got)
 	}
 }

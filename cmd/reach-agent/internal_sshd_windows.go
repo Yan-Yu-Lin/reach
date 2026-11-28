@@ -20,7 +20,7 @@ import (
 // an exec request runs as `"cmd.exe" /c "<command>"`, passed verbatim (no
 // re-escaping), started in the user's profile directory, with the user's full
 // environment. There is no ConPTY support: a pty request runs over plain pipes.
-func handleShellSession(s gliderssh.Session, shellOverride, _ string) {
+func handleShellSession(s gliderssh.Session, shellOverride string, _ *sessionAccount) {
 	shell := resolveWindowsShell(shellOverride)
 	cmd := exec.Command(shell)
 	cmdLine := `"` + shell + `"`
@@ -93,3 +93,13 @@ func resolveWindowsShell(shellOverride string) string {
 	}
 	return filepath.Join(root, "System32", "cmd.exe")
 }
+
+// Windows internal-sshd runs as the installing user already (user mode);
+// there is no privilege drop.
+func dropInternalSSHDPrivileges(runAs string) (*sessionAccount, error) { return nil, nil }
+
+func openAuthorizedKeysSource(authFile string) (authorizedKeysSource, error) {
+	return func() (*os.File, error) { return os.Open(authFile) }, nil
+}
+
+func shareInternalSSHDDir(dir, runAs string) error { return nil }
