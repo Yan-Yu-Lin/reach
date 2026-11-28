@@ -66,13 +66,13 @@ type updateState struct {
 	CandidateSHA256   string `json:"candidate_sha256,omitempty"`
 	CandidateSequence int64  `json:"candidate_sequence"`
 	// FloorBefore is the anti-rollback floor when the update started.
-	FloorBefore int64  `json:"floor_before"`
-	WasActive   bool   `json:"was_active"`
+	FloorBefore int64 `json:"floor_before"`
+	WasActive   bool  `json:"was_active"`
 	// AllowDowngrade: the local break-glass flag was given for this update.
-	AllowDowngrade bool `json:"allow_downgrade,omitempty"`
-	InstalledAt string `json:"installed_at"`
-	Deadline    string `json:"deadline"`
-	UpdatedAt   string `json:"updated_at"`
+	AllowDowngrade bool   `json:"allow_downgrade,omitempty"`
+	InstalledAt    string `json:"installed_at"`
+	Deadline       string `json:"deadline"`
+	UpdatedAt      string `json:"updated_at"`
 }
 
 // terminal: nothing left to do for this attempt. restart_pending is not
