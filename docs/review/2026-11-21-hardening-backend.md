@@ -347,3 +347,14 @@ Stage 5 前必修／必驗（daybreak round 4 的評估）：
 - daybreak N10 剩餘與 Stage 5 的 6 個前提（floor 重驗、完整 IPv6 policy、雙棧 fallback、pre-hardening backup＋PID 1 recovery、same-attempt watcher、N10 標準路徑 preflight）。
 - `enrollment_frozen` 設定開關（Stage 4～5 若跨很多天、需要由 server 真的拒絕 register 時再做）。
 - deploy/README 的整體整理（A～N 情境清單、prepare 說明、自動／opt-in 項目分開）。
+
+## Stage 5 建置（2026-11-28，分支 `feat/stage5-agent-release`）
+
+完整報告：`~/30-39-Research/34-tech-research/2026-11-28-reach-stage5-build.md`。重點：
+
+- Windows 不在 Stage 5：`windows_enrollment`（預設 false）讓 reachd 拒絕 Windows 註冊，setup.ps1 拒絕安裝／重裝／更新，release 不含 Windows binary。Windows agent 本來就不自我更新，已安裝的機器不受影響。上面「Stage 5 前必修」的 P2-G 和 Windows VM 實測，留到重新開放 Windows 時做。
+- P2-F：setup 腳本由 Mac render，先發成 GitHub release `agent-v<version>` 的 asset，hub 比對 hash 一致才發布；dashboard 安裝行改從 GitHub 抓。
+- Go 固定 go1.26.1，並逐 binary 驗證。唯一的 2.6.32 機器（islabx6）是 retiring，現行 8c74086 agent 本來就是 go1.26.1。
+- P2-D internal-sshd 降權已實作；target 是 root 時不再拒絕所有登入（舊版的 bug）。
+- R6-P2-07 floor 競態、systemd 下 watcher 被 cgroup kill、N10.1 pre-hardening restart_pending 已修。
+- 實機 gate 只部分跑過（omarchy lab 因影響 Arthur 桌面而中止）。沒跑的項目列在報告裡。
