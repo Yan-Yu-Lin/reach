@@ -66,9 +66,9 @@ build_agent() {
   local arm="${4:-}"
   echo "[mac] building reach-agent (${goos}/${arch}${arm:+ GOARM=$arm})..."
   if [ -n "$arm" ]; then
-    GOOS="$goos" GOARCH="$arch" GOARM="$arm" CGO_ENABLED=0 go build -ldflags "${AGENT_LDFLAGS[*]}" -o "$out" ./cmd/reach-agent
+    GOTOOLCHAIN="$AGENT_GO_VERSION" GOOS="$goos" GOARCH="$arch" GOARM="$arm" CGO_ENABLED=0 go build -ldflags "${AGENT_LDFLAGS[*]}" -o "$out" ./cmd/reach-agent
   else
-    GOOS="$goos" GOARCH="$arch" CGO_ENABLED=0 go build -ldflags "${AGENT_LDFLAGS[*]}" -o "$out" ./cmd/reach-agent
+    GOTOOLCHAIN="$AGENT_GO_VERSION" GOOS="$goos" GOARCH="$arch" CGO_ENABLED=0 go build -ldflags "${AGENT_LDFLAGS[*]}" -o "$out" ./cmd/reach-agent
   fi
 }
 
@@ -93,6 +93,15 @@ RELEASE_PASSWORD_FILE="${REACH_RELEASE_KEY_PASSWORD_FILE:-}"
 if [ -z "$RELEASE_PASSWORD_FILE" ] && [ -f "$HOME/.minisign/reach-release.pass" ]; then
   RELEASE_PASSWORD_FILE="$HOME/.minisign/reach-release.pass"
 fi
+
+# Agents are built with one pinned Go toolchain (Stage 5). Go >= 1.24 needs
+# Linux >= 3.2; the only 2.6.32 machine Reach ever had (islabx6, CentOS 6)
+# is retiring, the oldest active Linux target is Ubuntu 18.04, and the
+# published 8c74086 agent was already built with go1.26.1. GOTOOLCHAIN
+# fetches this exact version if the local go differs; reach-release verify
+# then checks every binary's recorded Go version.
+AGENT_GO_VERSION="${REACH_AGENT_GO_VERSION:-go1.26.1}"
+case "$AGENT_GO_VERSION" in go1.[0-9]*.[0-9]*) ;; *) echo "[mac] ERROR: REACH_AGENT_GO_VERSION must look like go1.N.M" >&2; exit 1 ;; esac
 
 if [ "$PUBLISH_AGENT_RELEASE" = 1 ]; then
   [ -f "$RELEASE_KEY" ] || { echo "[mac] ERROR: release signing key not found at $RELEASE_KEY" >&2; exit 1; }
@@ -153,7 +162,7 @@ if [ "$PUBLISH_AGENT_RELEASE" = 1 ]; then
     SIGN_ARGS+=(--password-file "$RELEASE_PASSWORD_FILE")
   fi
   go run ./cmd/reach-release sign "${SIGN_ARGS[@]}" --manifest "$ARTIFACT_DIR/manifest.json" --out "$ARTIFACT_DIR/manifest.json.minisig" --trusted-comment "reach-agent version=$AGENT_VERSION commit=$DEPLOY_COMMIT"
-  go run ./cmd/reach-release verify --manifest "$ARTIFACT_DIR/manifest.json" --artifacts-dir "$ARTIFACT_DIR"
+  go run ./cmd/reach-release verify --manifest "$ARTIFACT_DIR/manifest.json" --artifacts-dir "$ARTIFACT_DIR" --go-version "$AGENT_GO_VERSION"
 
   tar czf "$AGENT_TAR" -C "$ARTIFACT_DIR" .
 

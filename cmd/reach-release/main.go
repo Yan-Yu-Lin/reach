@@ -184,6 +184,7 @@ func verifyCommand(args []string) error {
 	manifestPath := fs.String("manifest", "", "manifest.json path")
 	signaturePath := fs.String("signature", "", "manifest signature path (default: manifest.json.minisig)")
 	artifactsDir := fs.String("artifacts-dir", "", "verify release binaries in this directory")
+	goVersion := fs.String("go-version", "", "require every release binary to be built with exactly this Go version (e.g. go1.26.1)")
 	publicKeyText := fs.String("public-key", "RWQ+MT09E8yd1V1tf3J3NI3Eb7L9DgMgNrN4SiqdrTs1Y2C61++bpyYY", "trusted minisign public key")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -222,7 +223,7 @@ func verifyCommand(args []string) error {
 			if !ok {
 				return fmt.Errorf("release manifest is missing %s", target.Name)
 			}
-			if err := verifyReleaseBinary(filepath.Join(*artifactsDir, target.Name), target, asset, parsed.GitCommit); err != nil {
+			if err := verifyReleaseBinary(filepath.Join(*artifactsDir, target.Name), target, asset, parsed.GitCommit, *goVersion); err != nil {
 				return err
 			}
 		}
@@ -231,7 +232,7 @@ func verifyCommand(args []string) error {
 	return nil
 }
 
-func verifyReleaseBinary(path string, target releaseTarget, asset releaseAsset, commit string) error {
+func verifyReleaseBinary(path string, target releaseTarget, asset releaseAsset, commit, goVersion string) error {
 	binary, err := os.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("read %s: %w", target.Name, err)
@@ -243,6 +244,9 @@ func verifyReleaseBinary(path string, target releaseTarget, asset releaseAsset, 
 	info, err := buildinfo.ReadFile(path)
 	if err != nil {
 		return fmt.Errorf("inspect %s build info: %w", target.Name, err)
+	}
+	if goVersion != "" && info.GoVersion != goVersion {
+		return fmt.Errorf("%s was built with %s, want %s", target.Name, info.GoVersion, goVersion)
 	}
 	if info.Path != "reach/cmd/reach-agent" {
 		return fmt.Errorf("%s contains unexpected Go package %q", target.Name, info.Path)
@@ -401,7 +405,7 @@ func usage() {
 Usage:
   reach-release manifest --dir DIR --version VERSION [--commit COMMIT]
   reach-release sign --manifest manifest.json [--key ~/.minisign/reach-release.key] [--password-file FILE]
-  reach-release verify --manifest manifest.json [--signature manifest.json.minisig] [--artifacts-dir DIR] [--public-key KEY]
+  reach-release verify --manifest manifest.json [--signature manifest.json.minisig] [--artifacts-dir DIR] [--go-version goX.Y.Z] [--public-key KEY]
   reach-release pins --manifest manifest.json
   reach-release keygen [--key ~/.minisign/reach-release.key] [--pub ~/.minisign/reach-release.pub] [--password-file FILE]
 `)
