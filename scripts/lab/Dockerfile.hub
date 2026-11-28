@@ -1,0 +1,11 @@
+# Stage 5 lab hub: systemd as PID 1, OpenSSH, nginx, sqlite3 -- the pieces
+# reachd drives on jason (useradd, sshd -t, systemctl reload ssh).
+FROM ubuntu:24.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+      systemd systemd-sysv openssh-server nginx sqlite3 curl ca-certificates psmisc iproute2 openssh-client \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /etc/ssh/sshd_config.d /etc/reach /var/lib/reach/downloads/reach-agent /opt/reach \
+    && systemctl enable ssh nginx
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]

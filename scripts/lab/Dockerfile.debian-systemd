@@ -1,0 +1,10 @@
+# Stage 5 lab target: Debian 13 with systemd as PID 1 and NO sshd (the
+# agent must fall back to its loopback internal-sshd, not install one).
+FROM debian:trixie-slim
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+      systemd systemd-sysv curl ca-certificates procps iproute2 cron \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd -m -s /bin/bash alice
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]
