@@ -5,8 +5,12 @@
 # booted systemd containers with --cgroupns=host and the host's
 # /sys/fs/cgroup mounted read-write; on 2026-11-28 Arthur's desktop session
 # on omarchy (game, Steam, user services) was stopped in the same second one
-# of them started. Containers now use a private cgroup namespace, but use a
-# dedicated VM or lab box for this anyway.
+# of them started (Arthur lost his session and a running game). The flags
+# below now use a private cgroup namespace and no host cgroup mount, but the
+# containers are still --privileged. Before running this again: drop
+# --privileged (systemd needs only a private cgroupns and tmpfs /run), and run
+# it only in a dedicated VM or lab box that nobody is using -- never on
+# omarchy or another daily-use machine.
 # Run as root from the unpacked lab bundle directory (see build-lab.sh).
 #
 #   bash hub-up.sh [old|new]     # which reachd to start with (default new)
