@@ -348,7 +348,13 @@ func performBinaryUpdate(ctx context.Context, st reachInstallState, opt updateBi
 		if err != nil {
 			return err
 		}
+		// Re-check the floor under the lock: another update may have been
+		// confirmed while this one downloaded (daybreak R6-P2-07).
+		if err := checkReleaseFloor(st.DataDir, manifest, opt.AllowDowngrade); err != nil {
+			return err
+		}
 		ust.FloorBefore = floor
+		ust.AllowDowngrade = opt.AllowDowngrade
 		// The backup is made only by the worker that owns this attempt,
 		// under the lock, in a new file named after the attempt
 		// (O_EXCL|O_NOFOLLOW): a second worker can neither overwrite nor
@@ -798,6 +804,32 @@ func startRollbackWatcher(st reachInstallState, attempt, logPath string, after t
 	}
 	defer devNull.Close()
 	args := []string{"update-binary", "--rollback-watcher", "--attempt", attempt, "--agent-path", st.AgentPath, "--install-mode", st.InstallMode, "--config", st.ConfigPath, "--data-dir", st.DataDir, "--rollback-after", after.String(), "--log", logPath}
+	return spawnWatcher(st, watcherUnitName(attempt), args, logFile, devNull)
+}
+
+// watcherUnitName names the transient systemd unit of one attempt's watcher.
+func watcherUnitName(attempt string) string {
+	return "reach-agent-rollback-" + attempt
+}
+
+// spawnWatcher starts a rollback watcher that outlives the agent's restart.
+//
+// Under systemd, "systemctl restart reach-agent" kills every process in the
+// unit's cgroup -- setsid does not leave it -- so a watcher started from the
+// agent dies with the restart it asks for. A root agent on a systemd host
+// therefore starts it as its own transient unit (systemd-run). Elsewhere it
+// is a detached child; the agent re-arms it at startup if it died.
+func spawnWatcher(st reachInstallState, unit string, args []string, logFile, devNull *os.File) error {
+	if st.InstallMode == "system" && os.Geteuid() == 0 && systemdIsPID1() {
+		if sr, err := exec.LookPath("systemd-run"); err == nil {
+			runArgs := append([]string{"--unit=" + unit, "--collect", "--quiet", "--property=KillMode=process", st.AgentPath}, args...)
+			out, err := exec.Command(sr, runArgs...).CombinedOutput()
+			if err == nil {
+				return nil
+			}
+			fmt.Fprintf(logFile, "[reach warning] systemd-run watcher failed, starting a detached one: %v: %s\n", err, strings.TrimSpace(string(out)))
+		}
+	}
 	cmd := exec.Command(st.AgentPath, args...)
 	cmd.Stdin = devNull
 	cmd.Stdout = logFile
@@ -853,11 +885,104 @@ func runUpdateRollbackWatcher(ctx context.Context, opt updateBinaryOptions) erro
 	return nil
 }
 
+// systemdIsPID1 reports a host booted with systemd.
+func systemdIsPID1() bool {
+	st, err := os.Stat("/run/systemd/system")
+	return err == nil && st.IsDir()
+}
+
+// watcherUnitActive: the transient unit of a watcher is still running.
+func watcherUnitActive(unit string) bool {
+	if !systemdIsPID1() {
+		return false
+	}
+	return exec.Command("systemctl", "is-active", "--quiet", unit+".service").Run() == nil
+}
+
+// legacyUpdateFlag is the flag file of an update started by a pre-Stage-5
+// agent (8c74086 and older).
+type legacyUpdateFlag struct {
+	Backup      string
+	InstalledAt time.Time
+}
+
+func readLegacyUpdateFlag(dataDir string) (legacyUpdateFlag, bool) {
+	b, err := os.ReadFile(filepath.Join(dataDir, "update-confirm-required"))
+	if err != nil {
+		return legacyUpdateFlag{}, false
+	}
+	var f legacyUpdateFlag
+	for _, line := range strings.Split(string(b), "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case "backup":
+			f.Backup = v
+		case "installed_at":
+			f.InstalledAt, _ = time.Parse(time.RFC3339, v)
+		}
+	}
+	return f, true
+}
+
+// resumeLegacyUpdate arms a watcher for an update an older agent started.
+// The older agent's own watcher is a plain detached child, which systemd
+// kills together with the restart it requested; without this, an update
+// from an old agent that fails to confirm would never roll back.
+func resumeLegacyUpdate(st reachInstallState, logf func(string, ...any)) {
+	flag, ok := readLegacyUpdateFlag(st.DataDir)
+	if !ok {
+		return
+	}
+	if flag.Backup == "" || !strings.HasPrefix(filepath.Clean(flag.Backup), filepath.Join(st.DataDir, "update-backups")+string(os.PathSeparator)) {
+		logf("legacy update flag has no usable backup path; not arming a rollback")
+		return
+	}
+	remaining := defaultUpdateRollbackAfter
+	if !flag.InstalledAt.IsZero() {
+		remaining = time.Until(flag.InstalledAt.Add(defaultUpdateRollbackAfter))
+	}
+	if remaining < time.Minute {
+		remaining = time.Minute // give the new binary one chance to confirm
+	}
+	unit := "reach-agent-rollback-legacy"
+	if watcherUnitActive(unit) {
+		return
+	}
+	logPath := filepath.Join(st.DataDir, "update-rollback-legacy-"+time.Now().UTC().Format("20060102T150405Z")+".log")
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		logf("legacy rollback watcher: %v", err)
+		return
+	}
+	defer logFile.Close()
+	devNull, err := os.OpenFile(os.DevNull, os.O_RDONLY, 0)
+	if err != nil {
+		logf("legacy rollback watcher: %v", err)
+		return
+	}
+	defer devNull.Close()
+	confirmFlag := filepath.Join(st.DataDir, "update-confirm-required")
+	args := []string{"update-binary", "--rollback-watcher", "--confirm-flag", confirmFlag, "--backup", flag.Backup, "--agent-path", st.AgentPath, "--install-mode", st.InstallMode, "--config", st.ConfigPath, "--data-dir", st.DataDir, "--rollback-after", remaining.Round(time.Second).String(), "--log", logPath}
+	if err := spawnWatcher(st, unit, args, logFile, devNull); err != nil {
+		logf("could not arm legacy rollback watcher: %v", err)
+		return
+	}
+	logf("armed rollback watcher for an update started by an older agent (%s)", remaining.Round(time.Second))
+}
+
 // resumeInterruptedUpdate runs at agent start. If an update is unfinished
 // and its deadline passed (the watcher died, or a confirm/rollback
 // crashed), roll it back now; if the deadline is still ahead, make sure a
 // watcher exists by starting a new one for the remaining time.
 func resumeInterruptedUpdate(ctx context.Context, st reachInstallState, logf func(string, ...any)) {
+	if _, ok := readLegacyUpdateFlag(st.DataDir); ok {
+		// A legacy flag wins over any older state (astra R3-07).
+		resumeLegacyUpdate(st, logf)
+		return
+	}
 	ust, err := readUpdateState(st.DataDir)
 	if err != nil {
 		logf("update state unreadable: %v", err)
@@ -877,12 +1002,25 @@ func resumeInterruptedUpdate(ctx context.Context, st reachInstallState, logf fun
 			}
 			return
 		}
+		// The backup was a pre-hardening agent that never marks the
+		// rollback finished, and something else has been installed since
+		// (an update done by that older agent). The state is stale:
+		// restarting would loop forever (daybreak round 6 N10.1).
+		if !fileMatches(st.AgentPath, ust.BackupSHA256) {
+			if err := retireStaleRestartPending(st.DataDir, ust.Attempt, st.AgentPath); err != nil {
+				logf("could not retire stale rollback state: %v", err)
+			}
+			return
+		}
 		if err := restartReachAgent(ctx, st); err != nil {
 			logf("restart after rollback failed: %v", err)
 		}
 		return
 	}
 	remaining := time.Until(ust.deadline())
+	if remaining > 0 && watcherUnitActive(watcherUnitName(ust.Attempt)) {
+		return // the transient watcher survived the restart
+	}
 	if remaining > 0 {
 		logPath := filepath.Join(st.DataDir, "update-rollback-resume-"+time.Now().UTC().Format("20060102T150405Z")+".log")
 		if err := startRollbackWatcher(st, ust.Attempt, logPath, remaining); err != nil {

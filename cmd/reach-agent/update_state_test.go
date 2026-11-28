@@ -422,3 +422,72 @@ func TestSymlinkedDataDirNotRead(t *testing.T) {
 		t.Fatal("state read through a symlinked DataDir")
 	}
 }
+
+// daybreak R6-P2-07: a candidate that passed the floor check while it
+// downloaded must not be confirmed after another release raised the floor.
+func TestConfirmRefusesCandidateBelowRaisedFloor(t *testing.T) {
+	dir, _ := pendingUpdateFixture(t) // candidate sequence 1_790_000_000
+	if err := raiseReleaseFloor(dir, 1_790_000_300); err != nil {
+		t.Fatal(err)
+	}
+	if err := confirmUpdate(reachInstallState{DataDir: dir}); err == nil {
+		t.Fatal("confirmed a candidate below the floor")
+	}
+	if st, _ := readUpdateState(dir); st.State != updPending {
+		t.Fatalf("state = %s, want pending (rollback stays armed)", st.State)
+	}
+	if f, _ := readReleaseFloor(dir); f != 1_790_000_300 {
+		t.Fatalf("floor changed to %d", f)
+	}
+	// The watcher must not treat the higher floor as "this confirm committed".
+	st, _ := readUpdateState(dir)
+	st.State = updConfirming
+	_ = writeUpdateState(dir, st)
+	restored, err := rollbackIfUnconfirmed(dir, "a1")
+	if err != nil || !restored {
+		t.Fatalf("below-floor confirming state not rolled back: restored=%v err=%v", restored, err)
+	}
+}
+
+// A deliberate local downgrade (--allow-downgrade) can still be confirmed.
+func TestConfirmAllowsDeliberateDowngrade(t *testing.T) {
+	dir, _ := pendingUpdateFixture(t)
+	st, _ := readUpdateState(dir)
+	st.AllowDowngrade = true
+	_ = writeUpdateState(dir, st)
+	if err := raiseReleaseFloor(dir, 1_790_000_300); err != nil {
+		t.Fatal(err)
+	}
+	if err := confirmUpdate(reachInstallState{DataDir: dir}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// N10.1: the backup was a pre-hardening agent that never marks the rollback
+// finished, and a later update (by that agent) replaced it. restart_pending
+// must end without another restart or touching the binary.
+func TestStaleRestartPendingIsRetired(t *testing.T) {
+	dir, agent := pendingUpdateFixture(t)
+	st, _ := readUpdateState(dir)
+	st.State = updRestartPending
+	_ = writeUpdateState(dir, st)
+	if err := os.WriteFile(agent, []byte("a later release"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resumeInterruptedUpdate(context.Background(), reachInstallState{DataDir: dir, AgentPath: agent, InstallMode: "user", PIDFile: filepath.Join(dir, "none.pid")}, t.Logf)
+	if st, _ := readUpdateState(dir); st.State != updRolledBack {
+		t.Fatalf("state = %s", st.State)
+	}
+	if agentBytes(t, agent) != "a later release" {
+		t.Fatal("binary touched")
+	}
+}
+
+func TestReadLegacyUpdateFlag(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "update-confirm-required"), []byte("backup=/var/lib/reach/update-backups/reach-agent.backup.20261128T000000Z\ninstalled_at=2026-11-28T00:00:00Z\ncandidate_version=x\n"), 0o600)
+	f, ok := readLegacyUpdateFlag(dir)
+	if !ok || f.Backup != "/var/lib/reach/update-backups/reach-agent.backup.20261128T000000Z" || f.InstalledAt.IsZero() {
+		t.Fatalf("flag = %+v %v", f, ok)
+	}
+}

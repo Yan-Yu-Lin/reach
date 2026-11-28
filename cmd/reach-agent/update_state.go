@@ -68,6 +68,8 @@ type updateState struct {
 	// FloorBefore is the anti-rollback floor when the update started.
 	FloorBefore int64  `json:"floor_before"`
 	WasActive   bool   `json:"was_active"`
+	// AllowDowngrade: the local break-glass flag was given for this update.
+	AllowDowngrade bool `json:"allow_downgrade,omitempty"`
 	InstalledAt string `json:"installed_at"`
 	Deadline    string `json:"deadline"`
 	UpdatedAt   string `json:"updated_at"`
@@ -217,6 +219,13 @@ func confirmUpdateState(dataDir string) (handled bool, err error) {
 		if st.CandidateSHA256 != "" && !fileMatches(st.AgentPath, st.CandidateSHA256) {
 			return fmt.Errorf("installed binary is not the %s candidate; not confirming", st.CandidateVersion)
 		}
+		// Never confirm a candidate below a floor raised meanwhile, unless
+		// this update was a deliberate local downgrade (R6-P2-07).
+		if floor, err := readReleaseFloor(dataDir); err != nil {
+			return err
+		} else if st.CandidateSequence > 0 && st.CandidateSequence < floor && !st.AllowDowngrade {
+			return fmt.Errorf("candidate %s (sequence %d) is below the confirmed release floor %d; not confirming", st.CandidateVersion, st.CandidateSequence, floor)
+		}
 		st.State = updConfirming
 		if err := writeUpdateState(dataDir, st); err != nil {
 			return err
@@ -267,7 +276,9 @@ func rollbackIfUnconfirmed(dataDir, attempt string) (bool, error) {
 		case updConfirming:
 			// A crash after the floor became durable: the confirm commit
 			// happened, finish it instead of rolling back (R3-06).
-			if floor, err := readReleaseFloor(dataDir); err == nil && st.CandidateSequence > 0 && floor >= st.CandidateSequence && floor > st.FloorBefore {
+			// Exactly the candidate's sequence: a higher floor came from another
+			// release and must not confirm this (older) one (R6-P2-07).
+			if floor, err := readReleaseFloor(dataDir); err == nil && st.CandidateSequence > 0 && floor == st.CandidateSequence && floor > st.FloorBefore {
 				st.State = updConfirmed
 				return writeUpdateState(dataDir, st)
 			}
@@ -313,6 +324,23 @@ func markRestarted(dataDir, attempt string) error {
 		st, err := readUpdateState(dataDir)
 		if err != nil || st == nil || st.State != updRestartPending || st.Attempt != attempt {
 			return err
+		}
+		st.State = updRolledBack
+		return writeUpdateState(dataDir, st)
+	})
+}
+
+// retireStaleRestartPending ends a restart_pending state whose backup is no
+// longer what is installed (a later update replaced it). The binary is left
+// alone.
+func retireStaleRestartPending(dataDir, attempt, agentPath string) error {
+	return withUpdateLock(dataDir, func() error {
+		st, err := readUpdateState(dataDir)
+		if err != nil || st == nil || st.State != updRestartPending || st.Attempt != attempt {
+			return err
+		}
+		if fileMatches(agentPath, st.BackupSHA256) {
+			return nil
 		}
 		st.State = updRolledBack
 		return writeUpdateState(dataDir, st)
