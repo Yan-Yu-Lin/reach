@@ -358,3 +358,4 @@ Stage 5 前必修／必驗（daybreak round 4 的評估）：
 - P2-D internal-sshd 降權已實作；target 是 root 時不再拒絕所有登入（舊版的 bug）。
 - R6-P2-07 floor 競態、systemd 下 watcher 被 cgroup kill、N10.1 pre-hardening restart_pending 已修。
 - 實機 gate 只部分跑過（omarchy lab 因影響 Arthur 桌面而中止）。沒跑的項目列在報告裡。
+- 第 2 輪（2026-11-29，astra FIX 的兩個阻擋項）：P0-01 沒有能撐過 systemd restart 的 rollback watcher 就不更新（裝回 backup、不 restart；啟動時 re-arm 失敗就立刻 rollback）；P1-01 發布改成 draft GitHub release → hub → 公開 Latest，可用 `REACH_RESUME_AGENT_RELEASE=1` 續跑，dashboard 在第一次公開 release 前維持 hub 的 `/setup.sh`。
