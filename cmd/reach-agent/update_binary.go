@@ -834,7 +834,11 @@ func watcherUnitName(attempt string) string {
 // a detached child would die with that restart, so a missing or failing
 // systemd-run is an error and the caller must not restart (astra P0-01).
 func spawnWatcher(st reachInstallState, unit string, args []string, logFile, devNull *os.File) error {
-	if scope := agentSystemdScope(st); scope != "" {
+	scope, err := agentSystemdScope(st)
+	if err != nil {
+		return err
+	}
+	if scope != "" {
 		sr, err := lookPath("systemd-run")
 		if err != nil {
 			return fmt.Errorf("reach-agent is restarted by systemd (%s unit) but systemd-run is unavailable, so no rollback watcher can outlive the restart: %w", scope, err)
@@ -908,43 +912,76 @@ func runUpdateRollbackWatcher(ctx context.Context, opt updateBinaryOptions) erro
 // Seams for tests: the service-manager decisions and the commands that act
 // on them.
 var (
+	agentGOOS  = runtime.GOOS
 	lookPath   = exec.LookPath
 	runCommand = func(name string, args ...string) ([]byte, error) {
 		return exec.Command(name, args...).CombinedOutput()
 	}
 	restartAgent      = restartReachAgent
 	agentSystemdScope = defaultAgentSystemdScope
+	// reexec replaces this process image (the PID stays the same).
+	reexec = func(path string, argv, env []string) error { return syscall.Exec(path, argv, env) }
+	// inDaemonProcess is set when this process is the running agent daemon
+	// (not an update worker or a watcher).
+	inDaemonProcess bool
 )
 
-// defaultAgentSystemdScope says whether restartReachAgent will restart this
-// agent through a systemd unit ("system" or "user"), which kills every
-// process in the unit's cgroup -- detached or not. "" means the agent is
-// restarted some other way (launchd, cron/detached) and a detached watcher
-// survives. Mirrors restartReachAgent.
-func defaultAgentSystemdScope(st reachInstallState) string {
-	if runtime.GOOS != "linux" {
-		return ""
+// defaultAgentSystemdScope is THE answer to "who restarts this agent", used
+// both to choose the rollback watcher and by restartReachAgent, so the two
+// can never disagree (astra Stage 5 R-P0-A):
+//
+//	"system"/"user"  systemd manages reach-agent.service right now; a restart
+//	                 kills the unit's whole cgroup, so a watcher must be its
+//	                 own transient unit
+//	""               not systemd (launchd, cron/detached): a detached watcher
+//	                 survives and the restart goes through the PID file
+//
+// It asks systemd about the unit's actual state (LoadState/ActiveState)
+// instead of looking for a unit file: a user install can leave a unit file
+// behind while running through the cron/detached fallback, and a system
+// unit may be loaded from any unit directory. When systemd is running but
+// cannot answer for a system install, the answer is an error, and updates
+// stop before switching binaries.
+func defaultAgentSystemdScope(st reachInstallState) (string, error) {
+	if agentGOOS != "linux" {
+		return "", nil
 	}
-	if _, err := exec.LookPath("systemctl"); err != nil {
-		return ""
+	if _, err := lookPath("systemctl"); err != nil {
+		return "", nil
 	}
+	args := []string{"show", "reach-agent.service", "--property=LoadState", "--property=ActiveState"}
+	scope := "system"
 	if st.InstallMode == "system" {
 		if !systemdIsPID1() {
-			return ""
+			return "", nil
 		}
-		if _, err := os.Stat("/etc/systemd/system/reach-agent.service"); err != nil {
-			return ""
+	} else {
+		args = append([]string{"--user"}, args...)
+		scope = "user"
+	}
+	out, err := runCommand("systemctl", args...)
+	if err != nil {
+		if scope == "user" {
+			// No user manager / user bus: systemd cannot be managing a
+			// user agent.
+			return "", nil
 		}
-		return "system"
+		return "", fmt.Errorf("cannot tell whether systemd manages reach-agent.service: %v: %s", err, strings.TrimSpace(string(out)))
 	}
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
-		return ""
+	props := map[string]string{}
+	for _, line := range strings.Split(string(out), "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(line), "="); ok {
+			props[k] = v
+		}
 	}
-	if _, err := os.Stat(filepath.Join(home, ".config", "systemd", "user", "reach-agent.service")); err != nil {
-		return ""
+	if props["LoadState"] != "loaded" {
+		return "", nil
 	}
-	return "user"
+	switch props["ActiveState"] {
+	case "active", "activating", "reloading", "deactivating":
+		return scope, nil
+	}
+	return "", nil
 }
 
 // systemdIsPID1 reports a host booted with systemd.
@@ -955,15 +992,15 @@ func systemdIsPID1() bool {
 
 // watcherUnitActive: the transient unit of a watcher is still running.
 var watcherUnitActive = func(st reachInstallState, unit string) bool {
-	scope := agentSystemdScope(st)
-	if scope == "" {
+	scope, err := agentSystemdScope(st)
+	if err != nil || scope == "" {
 		return false
 	}
 	args := []string{"is-active", "--quiet", unit + ".service"}
 	if scope == "user" {
 		args = append([]string{"--user"}, args...)
 	}
-	_, err := runCommand("systemctl", args...)
+	_, err = runCommand("systemctl", args...)
 	return err == nil
 }
 
@@ -1267,28 +1304,28 @@ func restartLaunchdAgent(ctx context.Context, st reachInstallState) error {
 	return restartDetachedAgent(st)
 }
 
+// restartReachAgent restarts the agent through whoever manages it, as
+// decided by agentSystemdScope (the same decision the watcher uses). A
+// failing systemctl is an error, never a fallback to signalling a PID: that
+// would be the detached path for an agent systemd supervises.
 func restartReachAgent(ctx context.Context, st reachInstallState) error {
-	if runtime.GOOS == "darwin" {
+	if agentGOOS == "darwin" {
 		return restartLaunchdAgent(ctx, st)
 	}
-	if st.InstallMode == "system" {
-		if _, err := exec.LookPath("systemctl"); err == nil {
-			cmd := exec.CommandContext(ctx, "systemctl", "restart", "reach-agent.service")
-			if out, err := cmd.CombinedOutput(); err == nil {
-				return nil
-			} else {
-				fmt.Printf("[reach warning] systemctl restart failed, trying pid-file fallback: %s\n", strings.TrimSpace(string(out)))
-			}
-		}
-		return restartDetachedAgent(st)
+	scope, err := agentSystemdScope(st)
+	if err != nil {
+		return err
 	}
-	if _, err := exec.LookPath("systemctl"); err == nil {
-		cmd := exec.CommandContext(ctx, "systemctl", "--user", "restart", "reach-agent.service")
-		if out, err := cmd.CombinedOutput(); err == nil {
-			return nil
-		} else {
-			fmt.Printf("[reach warning] systemctl --user restart failed, trying pid-file fallback: %s\n", strings.TrimSpace(string(out)))
+	switch scope {
+	case "system", "user":
+		args := []string{"restart", "reach-agent.service"}
+		if scope == "user" {
+			args = append([]string{"--user"}, args...)
 		}
+		if out, err := runCommand("systemctl", args...); err != nil {
+			return fmt.Errorf("systemctl %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+		}
+		return nil
 	}
 	return restartDetachedAgent(st)
 }
@@ -1300,7 +1337,20 @@ func restartDetachedAgent(st reachInstallState) error {
 	if st.LogPath == "" {
 		st.LogPath = filepath.Join(st.DataDir, "agent.log")
 	}
-	if pid, ok := readPID(st.PIDFile); ok && processAlive(pid) {
+	pid, havePID := readPID(st.PIDFile)
+	if inDaemonProcess || (havePID && pid == os.Getpid()) {
+		// The running daemon restarting itself (startup recovery). Stopping
+		// the PID-file process would kill this one before it could start the
+		// replacement, and nothing else would (astra Stage 5 R-P0-A).
+		// Replace the process image in place instead: same PID, so the PID
+		// file stays right. If exec fails this process keeps running.
+		argv := append([]string{st.AgentPath}, os.Args[1:]...)
+		if err := reexec(st.AgentPath, argv, os.Environ()); err != nil {
+			return fmt.Errorf("re-exec %s: %w", st.AgentPath, err)
+		}
+		return nil
+	}
+	if havePID && processAlive(pid) {
 		if p, err := os.FindProcess(pid); err == nil {
 			_ = p.Signal(syscall.SIGTERM)
 		}

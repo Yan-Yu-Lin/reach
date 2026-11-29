@@ -522,6 +522,9 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.logger.Printf("starting reach-agent %s for machine=%s slug=%s", version, d.cfg.MachineID, d.cfg.Slug)
 	if d.canSelfUpdate() {
 		if st, err := loadReachInstallState(""); err == nil {
+			// Recovery may restart the agent; this process is the agent, so
+			// a detached restart must re-exec, never signal itself.
+			inDaemonProcess = true
 			resumeInterruptedUpdate(ctx, st, d.logger.Printf)
 		}
 	}

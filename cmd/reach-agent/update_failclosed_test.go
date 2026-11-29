@@ -23,7 +23,7 @@ func useFakeSystemd(t *testing.T, scope string, haveSystemdRun bool, runErr erro
 	f := &fakeServiceManager{}
 	oldScope, oldLook, oldRun, oldRestart := agentSystemdScope, lookPath, runCommand, restartAgent
 	t.Cleanup(func() { agentSystemdScope, lookPath, runCommand, restartAgent = oldScope, oldLook, oldRun, oldRestart })
-	agentSystemdScope = func(reachInstallState) string { return scope }
+	agentSystemdScope = func(reachInstallState) (string, error) { return scope, nil }
 	lookPath = func(name string) (string, error) {
 		if name == "systemd-run" && !haveSystemdRun {
 			return "", exec.ErrNotFound
