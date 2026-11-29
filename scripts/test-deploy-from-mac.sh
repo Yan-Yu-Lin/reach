@@ -149,6 +149,7 @@ case "$cmd" in
       .isDraft) [ "$(cat "$g/$tag/state")" = draft ] && echo true || echo false ;;
       .tagName) echo "$tag" ;;
       .targetCommitish) cat "$g/$tag/target" ;;
+      '.assets[].name') ls "$g/$tag/assets" ;;
     esac ;;
   create)
     [ ! -d "$g/$tag" ] || exit 1
@@ -240,7 +241,8 @@ grep -q -- '--go-version go1.26.1' "$log" || fail "release binaries not checked 
 want_sh="$(printf 'rendered sh\n' | shasum -a 256 | awk '{print $1}')"
 grep -qx "REACH_EXPECTED_SETUP_SHA256=$want_sh" "$work/remote-env" || fail "hub not given the rendered setup.sh hash"
 grep -qx 'REACH_PUBLISH_AGENT_RELEASE=1' "$work/remote-env" || fail "deploy-jason.sh not started with publish=1"
-grep -qx "NUXT_PUBLIC_SETUP_SH_URL=https://github.com/Yan-Yu-Lin/reach/releases/latest/download/setup.sh" "$work/remote-env" || fail "dashboard not switched to the GitHub install line on publish"
+if grep -q 'NUXT_PUBLIC_SETUP_SH_URL=https' "$work/remote-env"; then fail "first publish built the dashboard with a GitHub line before any release was public"; fi
+grep -q 'switch it to the GitHub line with a server-only deploy' "$work/out" || fail "first publish did not say how to switch the dashboard"
 echo "ok: publish goes draft -> upload -> hub -> public Latest"
 
 # astra's fault injection: the upload fails. Nothing public may exist.
@@ -269,8 +271,14 @@ if TEST_HUB_FAIL=1 run 1; then fail "failed hub deploy reported success"; fi
 echo "ok: failed hub deploy leaves only a draft"
 
 # The hub succeeded but the promotion failed: resume only promotes.
+# astra R-P1-A: on this first publish the dashboard already installed on
+# the hub must not point at GitHub, where nothing is public.
 if TEST_GH_EDIT_FAIL=1 run 1; then fail "failed promotion reported success"; fi
 [ "$(cat "$work/gh/$tag/state")" = draft ] || fail "state after failed promotion"
+[ ! -e "$work/gh/LATEST" ] || fail "a Latest exists after a failed first promotion"
+grep -q '^NUXT_PUBLIC_SETUP_SH_URL' "$work/remote-env" || fail "hub deploy did not record the dashboard setting"
+if grep -q 'NUXT_PUBLIC_SETUP_SH_URL=https' "$work/remote-env"; then fail "dashboard points at GitHub after a failed first promotion"; fi
+echo "ok: failed first promotion leaves the dashboard on the hub's /setup.sh"
 TEST_KEEP_STATE=1 REACH_RESUME_AGENT_RELEASE=1 run 1 || fail "promotion-only resume failed"
 if grep -q '^deploy-jason\|^scp ' "$log"; then fail "promotion-only resume touched the hub again"; fi
 [ "$(cat "$work/gh/$tag/state")" = public ] || fail "promotion-only resume did not promote"
@@ -299,6 +307,10 @@ if grep -q 'github.com' "$work/remote-env"; then fail "dashboard pointed at GitH
 run 1 || fail "publish failed"
 TEST_KEEP_STATE=1 run 0 || fail "server-only deploy after a publish failed"
 grep -qx "NUXT_PUBLIC_SETUP_SH_URL=https://github.com/Yan-Yu-Lin/reach/releases/latest/download/setup.sh" "$work/remote-env" || fail "dashboard not on GitHub after a public release"
+# A later publish while an older release is public keeps the GitHub line
+# (Latest stays the older, working release if this promotion fails).
+TEST_KEEP_STATE=1 REACH_AGENT_VERSION=9.0.1-test run 1 || fail "second publish failed"
+grep -qx "NUXT_PUBLIC_SETUP_SH_URL=https://github.com/Yan-Yu-Lin/reach/releases/latest/download/setup.sh" "$work/remote-env" || fail "second publish dropped the GitHub line"
 echo "ok: dashboard install line uses the hub until a public release exists"
 unset REACH_AGENT_VERSION
 trash "$work/home/.minisign"

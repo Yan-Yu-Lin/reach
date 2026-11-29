@@ -196,13 +196,25 @@ gh_release_state() { # prints none|draft|public
   fi
 }
 
-# The dashboard shows the GitHub install line only once a public agent
-# release exists; before the first one, releases/latest would be a 404, so
-# it keeps the hub's /setup.sh (which serves the same bytes).
+# The dashboard shows the GitHub install line only if a public agent
+# release ALREADY exists when this run starts (astra Stage 5 R-P1-A). What
+# this run is about to promote does not count: the dashboard is built and
+# installed on the hub before the promotion, and if the promotion fails a
+# GitHub line would point at a Latest that does not exist. So the first
+# publish keeps the hub's /setup.sh (same bytes, hash-checked), and the
+# next deploy after a successful promotion switches the line.
 DASHBOARD_SETUP_SH_URL=""
 if command -v gh >/dev/null 2>&1; then
+  # "gh release view" without a tag answers for the Latest published
+  # release; drafts are never Latest.
   latest_tag="$(gh release view -R "$GITHUB_REPO" --json tagName -q .tagName 2>/dev/null || true)"
-  case "$latest_tag" in agent-v*) DASHBOARD_SETUP_SH_URL="https://github.com/${GITHUB_REPO}/releases/latest/download/setup.sh" ;; esac
+  latest_assets="$(gh release view -R "$GITHUB_REPO" --json assets -q '.assets[].name' 2>/dev/null || true)"
+  case "$latest_tag" in
+    agent-v*)
+      if printf '%s\n' "$latest_assets" | grep -qx setup.sh; then
+        DASHBOARD_SETUP_SH_URL="https://github.com/${GITHUB_REPO}/releases/latest/download/setup.sh"
+      fi ;;
+  esac
 fi
 echo "[mac] dashboard install line: ${DASHBOARD_SETUP_SH_URL:-hub /setup.sh (no public GitHub agent release yet)}"
 
@@ -309,11 +321,7 @@ fi
 # runs that commit's deployment script. No source files are copied from the Mac.
 INSTALL_REACHD_UNIT="${REACH_INSTALL_REACHD_UNIT:-0}"
 case "$INSTALL_REACHD_UNIT" in 0|1) ;; *) echo "[mac] ERROR: REACH_INSTALL_REACHD_UNIT must be 0 or 1" >&2; exit 1 ;; esac
-# The dashboard install line after this deploy: the GitHub release once a
-# public one exists or this run promotes one, the hub's /setup.sh before that.
-if [ "$PUBLISH_AGENT_RELEASE" = 1 ]; then
-  DASHBOARD_SETUP_SH_URL="https://github.com/${GITHUB_REPO}/releases/latest/download/setup.sh"
-fi
+# DASHBOARD_SETUP_SH_URL was decided at the start from what is public now.
 case "$DASHBOARD_SETUP_SH_URL" in ''|https://github.com/*/releases/latest/download/setup.sh) ;; *) echo "[mac] ERROR: bad dashboard setup URL" >&2; exit 1 ;; esac
 deploy_hub() {
 ssh "${DEPLOY_HOST}" "bash -s" -- "$DEPLOY_COMMIT" "$REACH_RELEASE_BRANCH" "${REMOTE_ARTIFACT_DIR:--}" "${REMOTE_AGENT_TAR:--}" "$AGENT_VERSION" "$INSTALL_REACHD_UNIT" "$PUBLISH_AGENT_RELEASE" "${SETUP_SH_SHA256:--}" "${SETUP_PS1_SHA256:--}" "${DASHBOARD_SETUP_SH_URL:--}" <<'REMOTE_DEPLOY'
@@ -438,6 +446,10 @@ fi
 
 if [ "$PUBLISH_AGENT_RELEASE" = 1 ]; then
   echo "[mac] done. Published reach-agent v${AGENT_VERSION}."
+  if [ -z "$DASHBOARD_SETUP_SH_URL" ]; then
+    echo "[mac] the dashboard still shows the hub's /setup.sh (this was the first public agent release)."
+    echo "[mac] switch it to the GitHub line with a server-only deploy: REACH_DEPLOY_HOST=$DEPLOY_HOST bash scripts/deploy-from-mac.sh"
+  fi
   echo "[mac] install line (independent origin):"
   echo "  curl -fsSL https://github.com/${GITHUB_REPO}/releases/download/agent-v${AGENT_VERSION}/setup.sh | bash -s -- --name NAME --token '<code>' --yes"
 else
