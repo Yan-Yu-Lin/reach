@@ -332,10 +332,20 @@ func performBinaryUpdate(ctx context.Context, st reachInstallState, opt updateBi
 	now := time.Now().UTC()
 	ust := &updateState{State: updPending, Attempt: attempt, Backup: backupPath, AgentPath: st.AgentPath, InstallMode: st.InstallMode, ConfigPath: st.ConfigPath, CandidateVersion: candidateVersion, CandidateSHA256: candidateSHA, CandidateSequence: manifestSequence(manifest), WasActive: opt.WasActive, InstalledAt: now.Format(time.RFC3339), Deadline: now.Add(opt.RollbackAfter).Format(time.RFC3339)}
 	rollbackLog := filepath.Join(st.DataDir, "update-rollback-"+attempt+".log")
+	return commitBinaryUpdate(ctx, st, opt, ust, manifest, candidatePath, backupPath, rollbackLog)
+}
+
+// commitBinaryUpdate installs the verified candidate, arms an independent
+// rollback watcher and restarts the agent. If no watcher that survives the
+// restart can be armed, the backup is put back and the agent is NOT
+// restarted (astra Stage 5 P0-01): an update without a working rollback is
+// never started.
+func commitBinaryUpdate(ctx context.Context, st reachInstallState, opt updateBinaryOptions, ust *updateState, manifest releaseManifest, candidatePath, backupPath, rollbackLog string) error {
+	attempt := ust.Attempt
 	// Check, record, install and arm the watcher under one lock, so two
 	// workers cannot both pass the "nothing pending" check (daybreak
 	// round 4 P2-04).
-	err = withUpdateLock(st.DataDir, func() error {
+	err := withUpdateLock(st.DataDir, func() error {
 		if prev, err := readUpdateState(st.DataDir); err != nil {
 			return err
 		} else if !prev.terminal() {
@@ -398,7 +408,7 @@ func performBinaryUpdate(ctx context.Context, st reachInstallState, opt updateBi
 	fmt.Printf("[reach] rollback watcher armed: %s (timeout %s)\n", rollbackLog, opt.RollbackAfter)
 
 	fmt.Printf("[reach] restarting reach-agent service/process now; this SSH session may drop.\n")
-	if err := restartReachAgent(ctx, st); err != nil {
+	if err := restartAgent(ctx, st); err != nil {
 		return fmt.Errorf("restart after update failed; rollback watcher remains armed: %w", err)
 	}
 	fmt.Printf("[reach] update restart requested. If the tunnel reconnects, confirm before rollback with:\n  %s update-binary --confirm\n", st.AgentPath)
@@ -819,16 +829,26 @@ func watcherUnitName(attempt string) string {
 // agent dies with the restart it asks for. A root agent on a systemd host
 // therefore starts it as its own transient unit (systemd-run). Elsewhere it
 // is a detached child; the agent re-arms it at startup if it died.
+//
+// When the agent IS restarted through a systemd unit, there is no fallback:
+// a detached child would die with that restart, so a missing or failing
+// systemd-run is an error and the caller must not restart (astra P0-01).
 func spawnWatcher(st reachInstallState, unit string, args []string, logFile, devNull *os.File) error {
-	if st.InstallMode == "system" && os.Geteuid() == 0 && systemdIsPID1() {
-		if sr, err := exec.LookPath("systemd-run"); err == nil {
-			runArgs := append([]string{"--unit=" + unit, "--collect", "--quiet", "--property=KillMode=process", st.AgentPath}, args...)
-			out, err := exec.Command(sr, runArgs...).CombinedOutput()
-			if err == nil {
-				return nil
-			}
-			fmt.Fprintf(logFile, "[reach warning] systemd-run watcher failed, starting a detached one: %v: %s\n", err, strings.TrimSpace(string(out)))
+	if scope := agentSystemdScope(st); scope != "" {
+		sr, err := lookPath("systemd-run")
+		if err != nil {
+			return fmt.Errorf("reach-agent is restarted by systemd (%s unit) but systemd-run is unavailable, so no rollback watcher can outlive the restart: %w", scope, err)
 		}
+		runArgs := []string{"--unit=" + unit, "--collect", "--quiet", "--property=KillMode=process"}
+		if scope == "user" {
+			runArgs = append([]string{"--user"}, runArgs...)
+		}
+		runArgs = append(append(runArgs, st.AgentPath), args...)
+		out, err := runCommand(sr, runArgs...)
+		if err != nil {
+			return fmt.Errorf("systemd-run could not start the rollback watcher unit %s: %v: %s", unit, err, strings.TrimSpace(string(out)))
+		}
+		return nil
 	}
 	cmd := exec.Command(st.AgentPath, args...)
 	cmd.Stdin = devNull
@@ -878,11 +898,53 @@ func runUpdateRollbackWatcher(ctx context.Context, opt updateBinaryOptions) erro
 	// The restored binary marks the rollback finished itself on startup
 	// (it can prove it is running the backup image); this only asks for
 	// the restart (astra R4-07).
-	if err := restartReachAgent(ctx, st); err != nil {
+	if err := restartAgent(ctx, st); err != nil {
 		return fmt.Errorf("rollback restored binary but restart failed (state restart_pending): %w", err)
 	}
 	fmt.Printf("[reach] update was not confirmed; rollback complete\n")
 	return nil
+}
+
+// Seams for tests: the service-manager decisions and the commands that act
+// on them.
+var (
+	lookPath   = exec.LookPath
+	runCommand = func(name string, args ...string) ([]byte, error) {
+		return exec.Command(name, args...).CombinedOutput()
+	}
+	restartAgent      = restartReachAgent
+	agentSystemdScope = defaultAgentSystemdScope
+)
+
+// defaultAgentSystemdScope says whether restartReachAgent will restart this
+// agent through a systemd unit ("system" or "user"), which kills every
+// process in the unit's cgroup -- detached or not. "" means the agent is
+// restarted some other way (launchd, cron/detached) and a detached watcher
+// survives. Mirrors restartReachAgent.
+func defaultAgentSystemdScope(st reachInstallState) string {
+	if runtime.GOOS != "linux" {
+		return ""
+	}
+	if _, err := exec.LookPath("systemctl"); err != nil {
+		return ""
+	}
+	if st.InstallMode == "system" {
+		if !systemdIsPID1() {
+			return ""
+		}
+		if _, err := os.Stat("/etc/systemd/system/reach-agent.service"); err != nil {
+			return ""
+		}
+		return "system"
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config", "systemd", "user", "reach-agent.service")); err != nil {
+		return ""
+	}
+	return "user"
 }
 
 // systemdIsPID1 reports a host booted with systemd.
@@ -892,11 +954,17 @@ func systemdIsPID1() bool {
 }
 
 // watcherUnitActive: the transient unit of a watcher is still running.
-func watcherUnitActive(unit string) bool {
-	if !systemdIsPID1() {
+var watcherUnitActive = func(st reachInstallState, unit string) bool {
+	scope := agentSystemdScope(st)
+	if scope == "" {
 		return false
 	}
-	return exec.Command("systemctl", "is-active", "--quiet", unit+".service").Run() == nil
+	args := []string{"is-active", "--quiet", unit + ".service"}
+	if scope == "user" {
+		args = append([]string{"--user"}, args...)
+	}
+	_, err := runCommand("systemctl", args...)
+	return err == nil
 }
 
 // legacyUpdateFlag is the flag file of an update started by a pre-Stage-5
@@ -948,7 +1016,7 @@ func resumeLegacyUpdate(st reachInstallState, logf func(string, ...any)) {
 		remaining = time.Minute // give the new binary one chance to confirm
 	}
 	unit := "reach-agent-rollback-legacy"
-	if watcherUnitActive(unit) {
+	if watcherUnitActive(st, unit) {
 		return
 	}
 	logPath := filepath.Join(st.DataDir, "update-rollback-legacy-"+time.Now().UTC().Format("20060102T150405Z")+".log")
@@ -967,7 +1035,19 @@ func resumeLegacyUpdate(st reachInstallState, logf func(string, ...any)) {
 	confirmFlag := filepath.Join(st.DataDir, "update-confirm-required")
 	args := []string{"update-binary", "--rollback-watcher", "--confirm-flag", confirmFlag, "--backup", flag.Backup, "--agent-path", st.AgentPath, "--install-mode", st.InstallMode, "--config", st.ConfigPath, "--data-dir", st.DataDir, "--rollback-after", remaining.Round(time.Second).String(), "--log", logPath}
 	if err := spawnWatcher(st, unit, args, logFile, devNull); err != nil {
-		logf("could not arm legacy rollback watcher: %v", err)
+		// No watcher can protect this unconfirmed update: roll it back now
+		// instead of running unprotected (astra P0-01).
+		logf("could not arm legacy rollback watcher (%v); rolling the unconfirmed update back now", err)
+		restored, rerr := rollbackLegacyNow(st.DataDir, filepath.Join(st.DataDir, "update-confirm-required"), flag.Backup, st.AgentPath)
+		if rerr != nil {
+			logf("legacy rollback failed: %v", rerr)
+			return
+		}
+		if restored {
+			if err := restartAgent(context.Background(), st); err != nil {
+				logf("restart after legacy rollback failed: %v", err)
+			}
+		}
 		return
 	}
 	logf("armed rollback watcher for an update started by an older agent (%s)", remaining.Round(time.Second))
@@ -1012,21 +1092,24 @@ func resumeInterruptedUpdate(ctx context.Context, st reachInstallState, logf fun
 			}
 			return
 		}
-		if err := restartReachAgent(ctx, st); err != nil {
+		if err := restartAgent(ctx, st); err != nil {
 			logf("restart after rollback failed: %v", err)
 		}
 		return
 	}
 	remaining := time.Until(ust.deadline())
-	if remaining > 0 && watcherUnitActive(watcherUnitName(ust.Attempt)) {
+	if remaining > 0 && watcherUnitActive(st, watcherUnitName(ust.Attempt)) {
 		return // the transient watcher survived the restart
 	}
 	if remaining > 0 {
 		logPath := filepath.Join(st.DataDir, "update-rollback-resume-"+time.Now().UTC().Format("20060102T150405Z")+".log")
-		if err := startRollbackWatcher(st, ust.Attempt, logPath, remaining); err != nil {
-			logf("could not re-arm rollback watcher: %v", err)
+		err := startRollbackWatcher(st, ust.Attempt, logPath, remaining)
+		if err == nil {
+			return
 		}
-		return
+		// Without a watcher nothing would roll this unconfirmed update back
+		// if it turns out bad: roll it back now (astra P0-01).
+		logf("could not re-arm rollback watcher (%v); rolling the unconfirmed update back now", err)
 	}
 	restored, err := rollbackIfUnconfirmed(st.DataDir, ust.Attempt)
 	if err != nil {
@@ -1035,7 +1118,7 @@ func resumeInterruptedUpdate(ctx context.Context, st reachInstallState, logf fun
 	}
 	if restored {
 		logf("rolled back unconfirmed update to %s; restarting", ust.CandidateVersion)
-		if err := restartReachAgent(ctx, st); err != nil {
+		if err := restartAgent(ctx, st); err != nil {
 			logf("restart after rollback failed: %v", err)
 		}
 	}
@@ -1087,22 +1170,29 @@ func runLegacyRollbackWatcher(ctx context.Context, opt updateBinaryOptions) erro
 	if opt.backupPath == "" || opt.agentPath == "" {
 		return fmt.Errorf("rollback watcher missing required paths")
 	}
-	var restored bool
-	err := withUpdateLock(opt.dataDir, func() error {
-		if _, err := os.Stat(opt.confirmFlag); err != nil {
-			return nil // confirmed (legacy confirm removes the flag under the lock)
-		}
-		if err := restoreBinary(opt.backupPath, opt.agentPath); err != nil {
-			return err
-		}
-		restored = true
-		return os.Remove(opt.confirmFlag)
-	})
+	restored, err := rollbackLegacyNow(opt.dataDir, opt.confirmFlag, opt.backupPath, opt.agentPath)
 	if err != nil || !restored {
 		return err
 	}
 	st := reachInstallState{AgentPath: opt.agentPath, InstallMode: opt.installMode, ConfigPath: opt.configPath, DataDir: opt.dataDir, PIDFile: filepath.Join(opt.dataDir, "reach-agent.pid"), LogPath: filepath.Join(opt.dataDir, "agent.log")}
-	return restartReachAgent(ctx, st)
+	return restartAgent(ctx, st)
+}
+
+// rollbackLegacyNow restores the backup of an update started by an older
+// agent (flag-file protocol) unless it was confirmed meanwhile.
+func rollbackLegacyNow(dataDir, confirmFlag, backupPath, agentPath string) (bool, error) {
+	restored := false
+	err := withUpdateLock(dataDir, func() error {
+		if _, err := os.Stat(confirmFlag); err != nil {
+			return nil // confirmed (legacy confirm removes the flag under the lock)
+		}
+		if err := restoreBinary(backupPath, agentPath); err != nil {
+			return err
+		}
+		restored = true
+		return os.Remove(confirmFlag)
+	})
+	return restored, err
 }
 
 func restoreBinary(backupPath, agentPath string) error {
