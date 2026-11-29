@@ -12,7 +12,9 @@ export default defineNuxtConfig({
   runtimeConfig: {
     public: {
       apiBase: process.env.NUXT_PUBLIC_API_BASE || '/api',
-      reachBaseUrl: process.env.NUXT_PUBLIC_REACH_BASE_URL || ''
+      reachBaseUrl: process.env.NUXT_PUBLIC_REACH_BASE_URL || '',
+      // Set by the deploy only once a public GitHub agent release exists.
+      setupShUrl: process.env.NUXT_PUBLIC_SETUP_SH_URL || ''
     }
   }
 })

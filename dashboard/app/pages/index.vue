@@ -355,9 +355,10 @@ const reachBaseUrl = computed(() => {
 const reachHostLabel = computed(() => {
   try { return new URL(reachBaseUrl.value).host } catch { return reachBaseUrl.value }
 })
+const setupShUrl = String(runtimeConfig.public.setupShUrl || '')
 const setupCommands = computed(() => [
-  { label: 'Linux / macOS', hint: '', cmd: setupCommand(reachBaseUrl.value) },
-  { label: 'Linux / macOS on a network that blocks SSH', hint: 'Tunnels over HTTPS (WebSocket) instead of SSH port 443.', cmd: websocketSetupCommand(reachBaseUrl.value) },
+  { label: 'Linux / macOS', hint: '', cmd: setupCommand(reachBaseUrl.value, setupShUrl) },
+  { label: 'Linux / macOS on a network that blocks SSH', hint: 'Tunnels over HTTPS (WebSocket) instead of SSH port 443.', cmd: websocketSetupCommand(reachBaseUrl.value, setupShUrl) },
   // Windows enrollment is paused on the hub (windows_enrollment: false) until
   // the Windows agent is verified on a real Windows machine.
 ])

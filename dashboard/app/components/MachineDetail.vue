@@ -292,8 +292,9 @@ const tunnelPort = computed(() => {
   return t?.original_remote_port || t?.remote_port || '?'
 })
 
-const repairCommand = computed(() => props.item ? repairCommandFor(props.baseUrl, props.item.machine) : '')
-const uninstallCommand = computed(() => props.item ? uninstallCommandFor(props.baseUrl, props.item.machine) : '')
+const setupShUrl = String(useRuntimeConfig().public.setupShUrl || '')
+const repairCommand = computed(() => props.item ? repairCommandFor(props.baseUrl, props.item.machine, setupShUrl) : '')
+const uninstallCommand = computed(() => props.item ? uninstallCommandFor(props.baseUrl, props.item.machine, setupShUrl) : '')
 
 function runAction(action: Action) {
   if (!props.item) return

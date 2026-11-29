@@ -11,11 +11,22 @@ set -Eeuo pipefail
 #      agent release, setup.sh/ps1 and latest pointers stay as they are.
 #   1: also build/sign every agent artifact locally, upload them and publish
 #      (Stage 5; needs the release signing key). Linux and macOS agents only
-#      (Windows enrollment is paused). The setup scripts are rendered here,
-#      published as assets of the GitHub release agent-v<version> (the
-#      install origin that does not depend on the hub, daybreak P2-F)
-#      BEFORE the hub is touched, and the hub refuses to serve different
-#      bytes. Needs gh authenticated for Yan-Yu-Lin/reach.
+#      (Windows enrollment is paused). Order (astra Stage 5 P1-01):
+#        1. build, sign, render setup.sh/ps1 here;
+#        2. upload everything to a DRAFT GitHub release agent-v<version>
+#           (not public, not Latest) and check it;
+#        3. deploy the hub; it renders its own setup scripts and refuses to
+#           publish unless they match (daybreak P2-F);
+#        4. only then make the GitHub release public and Latest.
+#      A failure before 4 leaves a draft nobody can see; nothing public
+#      points at artifacts the hub does not have. Needs gh authenticated
+#      for Yan-Yu-Lin/reach.
+# REACH_RESUME_AGENT_RELEASE=1 (with REACH_PUBLISH_AGENT_RELEASE=1 and the
+#   same REACH_AGENT_VERSION) - finish a publish that stopped half-way: the
+#   artifacts are taken from the existing draft (never rebuilt), verified
+#   against the signed manifest, the deployed commit and a fresh render;
+#   the hub step is skipped if the hub already serves this version; then
+#   the release is promoted. Content that does not match is never replaced.
 # REACH_PUBLIC_API_URL (default https://tunnels.arthurlin.dev) - API URL baked
 #   into the rendered setup scripts; must equal default_hub.api_url on the hub.
 
@@ -112,10 +123,21 @@ case "$AGENT_GO_VERSION" in go1.[0-9]*.[0-9]*) ;; *) echo "[mac] ERROR: REACH_AG
 
 PUBLIC_API_URL="${REACH_PUBLIC_API_URL:-https://tunnels.arthurlin.dev}"
 GITHUB_REPO="${REACH_GITHUB_REPO:-Yan-Yu-Lin/reach}"
+RESUME_AGENT_RELEASE="${REACH_RESUME_AGENT_RELEASE:-0}"
+case "$RESUME_AGENT_RELEASE" in 0|1) ;; *) echo "[mac] ERROR: REACH_RESUME_AGENT_RELEASE must be 0 or 1" >&2; exit 1 ;; esac
+if [ "$RESUME_AGENT_RELEASE" = 1 ]; then
+  [ "$PUBLISH_AGENT_RELEASE" = 1 ] || { echo "[mac] ERROR: REACH_RESUME_AGENT_RELEASE=1 needs REACH_PUBLISH_AGENT_RELEASE=1" >&2; exit 1; }
+  [ -n "${REACH_AGENT_VERSION:-}" ] || { echo "[mac] ERROR: REACH_RESUME_AGENT_RELEASE=1 needs the REACH_AGENT_VERSION of the release to finish" >&2; exit 1; }
+fi
+RELEASE_TAG="agent-v${AGENT_VERSION}"
 if [ "$PUBLISH_AGENT_RELEASE" = 1 ]; then
   command -v gh >/dev/null || { echo "[mac] ERROR: gh is required to publish the setup scripts on GitHub" >&2; exit 1; }
-  [ -f "$RELEASE_KEY" ] || { echo "[mac] ERROR: release signing key not found at $RELEASE_KEY" >&2; exit 1; }
-  echo "[mac] agent version: $AGENT_VERSION (will be published)"
+  if [ "$RESUME_AGENT_RELEASE" = 1 ]; then
+    echo "[mac] resuming publication of reach-agent $AGENT_VERSION from GitHub release $RELEASE_TAG"
+  else
+    [ -f "$RELEASE_KEY" ] || { echo "[mac] ERROR: release signing key not found at $RELEASE_KEY" >&2; exit 1; }
+    echo "[mac] agent version: $AGENT_VERSION (will be published)"
+  fi
 else
   echo "[mac] server-only deploy: no agent release is built or published (REACH_PUBLISH_AGENT_RELEASE=0)"
 fi
@@ -153,7 +175,76 @@ REMOTE_CLEANUP
 }
 trap cleanup EXIT
 
-if [ "$PUBLISH_AGENT_RELEASE" = 1 ]; then
+DRAFT_READY=0
+PROMOTED=0
+resume_hint() {
+  if [ "$DRAFT_READY" = 1 ] && [ "$PROMOTED" != 1 ]; then
+    echo "[mac] GitHub release $RELEASE_TAG is still a DRAFT (not public). Finish it with:" >&2
+    echo "  REACH_DEPLOY_HOST=$DEPLOY_HOST REACH_PUBLISH_AGENT_RELEASE=1 REACH_RESUME_AGENT_RELEASE=1 REACH_AGENT_VERSION=$AGENT_VERSION bash scripts/deploy-from-mac.sh" >&2
+  fi
+}
+trap 'resume_hint; cleanup' EXIT
+
+gh_release_state() { # prints none|draft|public
+  local d
+  if ! d="$(gh release view "$RELEASE_TAG" -R "$GITHUB_REPO" --json isDraft -q .isDraft 2>/dev/null)"; then
+    echo none
+  elif [ "$d" = true ]; then
+    echo draft
+  else
+    echo public
+  fi
+}
+
+# The dashboard shows the GitHub install line only once a public agent
+# release exists; before the first one, releases/latest would be a 404, so
+# it keeps the hub's /setup.sh (which serves the same bytes).
+DASHBOARD_SETUP_SH_URL=""
+if command -v gh >/dev/null 2>&1; then
+  latest_tag="$(gh release view -R "$GITHUB_REPO" --json tagName -q .tagName 2>/dev/null || true)"
+  case "$latest_tag" in agent-v*) DASHBOARD_SETUP_SH_URL="https://github.com/${GITHUB_REPO}/releases/latest/download/setup.sh" ;; esac
+fi
+echo "[mac] dashboard install line: ${DASHBOARD_SETUP_SH_URL:-hub /setup.sh (no public GitHub agent release yet)}"
+
+HUB_DONE=0
+if [ "$PUBLISH_AGENT_RELEASE" = 1 ] && [ "$RESUME_AGENT_RELEASE" = 1 ]; then
+  state="$(gh_release_state)"
+  [ "$state" != none ] || { echo "[mac] ERROR: GitHub release $RELEASE_TAG does not exist; nothing to resume" >&2; exit 1; }
+  target="$(gh release view "$RELEASE_TAG" -R "$GITHUB_REPO" --json targetCommitish -q .targetCommitish)"
+  [ "$target" = "$DEPLOY_COMMIT" ] || { echo "[mac] ERROR: $RELEASE_TAG targets $target, not the release tip $DEPLOY_COMMIT; refusing to resume" >&2; exit 1; }
+  gh release download "$RELEASE_TAG" -R "$GITHUB_REPO" -D "$ARTIFACT_DIR" \
+    -p 'reach-agent_*' -p checksums.txt -p manifest.json -p manifest.json.minisig
+  mkdir -p "$ARTIFACT_DIR.published"
+  gh release download "$RELEASE_TAG" -R "$GITHUB_REPO" -D "$ARTIFACT_DIR.published" -p setup.sh -p setup.ps1
+  # Same checks as a fresh build: signature with the release key, every
+  # binary's commit and Go version, the manifest's version and commit.
+  uv run --script scripts/verify-release-artifacts.py --dir "$ARTIFACT_DIR" --version "$AGENT_VERSION" --commit "$DEPLOY_COMMIT"
+  go run ./cmd/reach-release verify --manifest "$ARTIFACT_DIR/manifest.json" --artifacts-dir "$ARTIFACT_DIR" --go-version "$AGENT_GO_VERSION"
+  SETUP_DIR="$ARTIFACT_DIR.setup"
+  go run ./cmd/reach-release render-setup --manifest "$ARTIFACT_DIR/manifest.json" --api-url "$PUBLIC_API_URL" --out-dir "$SETUP_DIR"
+  cmp -s "$SETUP_DIR/setup.sh" "$ARTIFACT_DIR.published/setup.sh" && cmp -s "$SETUP_DIR/setup.ps1" "$ARTIFACT_DIR.published/setup.ps1" || {
+    echo "[mac] ERROR: the setup scripts on $RELEASE_TAG differ from a fresh render of its manifest; refusing to resume" >&2
+    exit 1
+  }
+  SETUP_SH_SHA256="$(shasum -a 256 "$SETUP_DIR/setup.sh" | awk '{print $1}')"
+  SETUP_PS1_SHA256="$(shasum -a 256 "$SETUP_DIR/setup.ps1" | awk '{print $1}')"
+  hub_version="$(curl -fsS --max-time 20 "$PUBLIC_API_URL/downloads/reach-agent/latest.txt" 2>/dev/null | tr -d '\r\n' || true)"
+  hub_setup="$(curl -fsS --max-time 20 "$PUBLIC_API_URL/setup.sh" 2>/dev/null | shasum -a 256 | awk '{print $1}' || true)"
+  if [ "$hub_version" = "$AGENT_VERSION" ] && [ "$hub_setup" = "$SETUP_SH_SHA256" ]; then
+    HUB_DONE=1
+    echo "[mac] the hub already serves $AGENT_VERSION with these setup scripts; only the GitHub promotion is left"
+  elif [ "$state" = public ]; then
+    echo "[mac] ERROR: $RELEASE_TAG is already public but the hub does not serve it (latest=$hub_version); investigate by hand" >&2
+    exit 1
+  fi
+  DRAFT_READY=1
+  [ "$state" = draft ] || PROMOTED=1
+  tar czf "$AGENT_TAR" -C "$ARTIFACT_DIR" .
+elif [ "$PUBLISH_AGENT_RELEASE" = 1 ]; then
+  if [ "$(gh_release_state)" != none ]; then
+    echo "[mac] ERROR: GitHub release $RELEASE_TAG already exists; refusing to replace it (finish a half-done publish with REACH_RESUME_AGENT_RELEASE=1)" >&2
+    exit 1
+  fi
   build_agent "$ARTIFACT_DIR/reach-agent_linux_amd64" linux amd64
   build_agent "$ARTIFACT_DIR/reach-agent_linux_arm64" linux arm64
   build_agent "$ARTIFACT_DIR/reach-agent_linux_386" linux 386
@@ -181,6 +272,21 @@ if [ "$PUBLISH_AGENT_RELEASE" = 1 ]; then
 
   tar czf "$AGENT_TAR" -C "$ARTIFACT_DIR" .
 
+  # Step 2: a draft release -- not public, not Latest -- with everything a
+  # resume needs, then check what GitHub stored.
+  echo "[mac] uploading reach-agent ${AGENT_VERSION} to DRAFT GitHub release ${RELEASE_TAG}..."
+  gh release create "$RELEASE_TAG" -R "$GITHUB_REPO" --draft --latest=false --target "$DEPLOY_COMMIT" \
+    --title "reach-agent ${AGENT_VERSION}" \
+    --notes "Setup scripts for reach-agent ${AGENT_VERSION} (commit ${DEPLOY_COMMIT}). setup.sh sha256 ${SETUP_SH_SHA256}; setup.ps1 sha256 ${SETUP_PS1_SHA256}. setup.sh downloads the agent from ${PUBLIC_API_URL} and verifies it with the release key embedded in it." \
+    "$SETUP_DIR/setup.sh" "$SETUP_DIR/setup.ps1" "$ARTIFACT_DIR/manifest.json" "$ARTIFACT_DIR/manifest.json.minisig" \
+    "$ARTIFACT_DIR/checksums.txt" "$ARTIFACT_DIR"/reach-agent_*
+  DRAFT_READY=1
+  [ "$(gh_release_state)" = draft ] || { echo "[mac] ERROR: $RELEASE_TAG is not a draft after creation" >&2; exit 1; }
+  gh_sh="$(gh release download "$RELEASE_TAG" -R "$GITHUB_REPO" -p setup.sh -O - | shasum -a 256 | awk '{print $1}')"
+  [ "$gh_sh" = "$SETUP_SH_SHA256" ] || { echo "[mac] ERROR: the draft holds a different setup.sh than was rendered" >&2; exit 1; }
+fi
+
+if [ "$PUBLISH_AGENT_RELEASE" = 1 ] && [ "$HUB_DONE" != 1 ]; then
   require_clean_product_tree
   test "$(git -C "$SOURCE_ROOT" rev-parse HEAD)" = "$DEPLOY_COMMIT" || {
     echo "[mac] ERROR: source HEAD changed while building artifacts" >&2
@@ -191,22 +297,6 @@ if [ "$PUBLISH_AGENT_RELEASE" = 1 ]; then
   REMOTE_AGENT_TAR="$(printf '%s\n' "$REMOTE_PATHS" | tail -n 1 | tr -d '\r\n')"
   case "$REMOTE_ARTIFACT_DIR" in /tmp/reach-agent-artifacts.*) ;; *) echo "[mac] ERROR: unsafe remote artifact directory" >&2; exit 1 ;; esac
   case "$REMOTE_AGENT_TAR" in /tmp/reach-agent-artifacts.*.tar.gz) ;; *) echo "[mac] ERROR: unsafe remote artifact tar" >&2; exit 1 ;; esac
-
-  # Publish the independent install origin first: if this fails, nothing
-  # on the hub has changed. The release is created at the deployed commit;
-  # an existing release of the same version is never overwritten.
-  RELEASE_TAG="agent-v${AGENT_VERSION}"
-  if gh release view "$RELEASE_TAG" -R "$GITHUB_REPO" >/dev/null 2>&1; then
-    echo "[mac] ERROR: GitHub release $RELEASE_TAG already exists; refusing to replace it" >&2
-    exit 1
-  fi
-  echo "[mac] publishing setup scripts as GitHub release ${RELEASE_TAG}..."
-  gh release create "$RELEASE_TAG" -R "$GITHUB_REPO" --target "$DEPLOY_COMMIT" \
-    --title "reach-agent ${AGENT_VERSION}" \
-    --notes "Setup scripts for reach-agent ${AGENT_VERSION} (commit ${DEPLOY_COMMIT}). setup.sh sha256 ${SETUP_SH_SHA256}; setup.ps1 sha256 ${SETUP_PS1_SHA256}. The agent binaries and signed manifest are served by ${PUBLIC_API_URL}; setup.sh verifies them with the release key embedded in it." \
-    "$SETUP_DIR/setup.sh" "$SETUP_DIR/setup.ps1" "$ARTIFACT_DIR/manifest.json" "$ARTIFACT_DIR/manifest.json.minisig"
-  gh_sh="$(gh release download "$RELEASE_TAG" -R "$GITHUB_REPO" -p setup.sh -O - | shasum -a 256 | awk '{print $1}')"
-  [ "$gh_sh" = "$SETUP_SH_SHA256" ] || { echo "[mac] ERROR: GitHub serves a different setup.sh than was rendered" >&2; exit 1; }
 
   echo "[mac] uploading signed agent artifacts to ${DEPLOY_HOST}..."
   scp "$AGENT_TAR" "${DEPLOY_HOST}:${REMOTE_AGENT_TAR}"
@@ -219,7 +309,14 @@ fi
 # runs that commit's deployment script. No source files are copied from the Mac.
 INSTALL_REACHD_UNIT="${REACH_INSTALL_REACHD_UNIT:-0}"
 case "$INSTALL_REACHD_UNIT" in 0|1) ;; *) echo "[mac] ERROR: REACH_INSTALL_REACHD_UNIT must be 0 or 1" >&2; exit 1 ;; esac
-ssh "${DEPLOY_HOST}" "bash -s" -- "$DEPLOY_COMMIT" "$REACH_RELEASE_BRANCH" "${REMOTE_ARTIFACT_DIR:--}" "${REMOTE_AGENT_TAR:--}" "$AGENT_VERSION" "$INSTALL_REACHD_UNIT" "$PUBLISH_AGENT_RELEASE" "${SETUP_SH_SHA256:--}" "${SETUP_PS1_SHA256:--}" <<'REMOTE_DEPLOY'
+# The dashboard install line after this deploy: the GitHub release once a
+# public one exists or this run promotes one, the hub's /setup.sh before that.
+if [ "$PUBLISH_AGENT_RELEASE" = 1 ]; then
+  DASHBOARD_SETUP_SH_URL="https://github.com/${GITHUB_REPO}/releases/latest/download/setup.sh"
+fi
+case "$DASHBOARD_SETUP_SH_URL" in ''|https://github.com/*/releases/latest/download/setup.sh) ;; *) echo "[mac] ERROR: bad dashboard setup URL" >&2; exit 1 ;; esac
+deploy_hub() {
+ssh "${DEPLOY_HOST}" "bash -s" -- "$DEPLOY_COMMIT" "$REACH_RELEASE_BRANCH" "${REMOTE_ARTIFACT_DIR:--}" "${REMOTE_AGENT_TAR:--}" "$AGENT_VERSION" "$INSTALL_REACHD_UNIT" "$PUBLISH_AGENT_RELEASE" "${SETUP_SH_SHA256:--}" "${SETUP_PS1_SHA256:--}" "${DASHBOARD_SETUP_SH_URL:--}" <<'REMOTE_DEPLOY'
 set -Eeuo pipefail
 deploy_commit="$1"
 release_branch="$2"
@@ -230,6 +327,8 @@ install_reachd_unit="$6"
 publish_agent_release="$7"
 setup_sh_sha256="$8"
 setup_ps1_sha256="$9"
+dashboard_setup_sh_url="${10}"
+[ "$dashboard_setup_sh_url" != - ] || dashboard_setup_sh_url=""
 case "$setup_sh_sha256$setup_ps1_sha256" in *[!0-9a-f-]*) echo "[mac] ERROR: bad setup script hash" >&2; exit 1 ;; esac
 case "$release_branch" in release/*) ;; *) echo "[mac] ERROR: bad release branch" >&2; exit 1 ;; esac
 case "$publish_agent_release" in 0|1) ;; *) echo "[mac] ERROR: bad publish flag" >&2; exit 1 ;; esac
@@ -308,6 +407,7 @@ if [ "$publish_agent_release" = 1 ]; then
   REACH_EXPECTED_SETUP_SHA256="$setup_sh_sha256" \
   REACH_EXPECTED_SETUP_PS1_SHA256="$setup_ps1_sha256" \
   REACH_DEPLOY_LOCK_HELD=1 \
+  NUXT_PUBLIC_SETUP_SH_URL="$dashboard_setup_sh_url" \
   REACH_INSTALL_REACHD_UNIT="$install_reachd_unit" \
   CGO_ENABLED=0 \
   bash scripts/deploy-jason.sh 9>&9
@@ -315,11 +415,26 @@ else
   REACH_DEPLOY_COMMIT="$deploy_commit" \
   REACH_PUBLISH_AGENT_RELEASE=0 \
   REACH_DEPLOY_LOCK_HELD=1 \
+  NUXT_PUBLIC_SETUP_SH_URL="$dashboard_setup_sh_url" \
   REACH_INSTALL_REACHD_UNIT="$install_reachd_unit" \
   CGO_ENABLED=0 \
   bash scripts/deploy-jason.sh 9>&9
 fi
 REMOTE_DEPLOY
+}
+if [ "$HUB_DONE" = 1 ]; then
+  echo "[mac] skipping the hub deploy (already done)"
+else
+  deploy_hub
+fi
+
+# Step 4: the hub serves this version; now make the installer public.
+if [ "$PUBLISH_AGENT_RELEASE" = 1 ] && [ "$PROMOTED" != 1 ]; then
+  echo "[mac] making GitHub release ${RELEASE_TAG} public and Latest..."
+  gh release edit "$RELEASE_TAG" -R "$GITHUB_REPO" --draft=false --latest
+  [ "$(gh_release_state)" = public ] || { echo "[mac] ERROR: $RELEASE_TAG is still not public" >&2; exit 1; }
+  PROMOTED=1
+fi
 
 if [ "$PUBLISH_AGENT_RELEASE" = 1 ]; then
   echo "[mac] done. Published reach-agent v${AGENT_VERSION}."
