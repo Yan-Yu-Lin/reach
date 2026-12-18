@@ -51,8 +51,11 @@ func TestRenderSetupIsDeterministicAndComplete(t *testing.T) {
 	if strings.Contains(out, "your-domain.example") || strings.Contains(string(b1), "your-domain.example") {
 		t.Fatal("placeholder left in rendered scripts")
 	}
-	if strings.Contains(out, "reach-agent_windows") {
-		t.Fatal("Windows pin rendered")
+	// setup.ps1 trusts only these pins (PowerShell 5.1 has no Ed25519).
+	for _, want := range []string{"reach-agent_windows_amd64.exe=", "reach-agent_windows_arm64.exe="} {
+		if !strings.Contains(string(b1), want) {
+			t.Fatalf("setup.ps1 lacks the %s pin", want)
+		}
 	}
 }
 

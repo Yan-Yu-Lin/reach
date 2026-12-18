@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { RequestRow } from '../app/composables/useReachApi'
-import { GITHUB_SETUP_SH_URL as SETUP_SH_URL, repairCommandFor, setupCommand, uninstallCommandFor, websocketSetupCommand } from '../app/utils/commands'
+import { GITHUB_SETUP_SH_URL as SETUP_SH_URL, repairCommandFor, setupCommand, uninstallCommandFor, websocketSetupCommand, windowsSetupCommand } from '../app/utils/commands'
 import { requestSlug, requestWarnings } from '../app/utils/requests'
 
 const URL = 'https://tunnels.example.com'
@@ -42,6 +42,13 @@ describe('copied commands (A3)', () => {
 
   it('uses PowerShell for Windows machines', () => {
     expect(repairCommandFor(URL + '/', { distro: 'windows 10' })).toBe(`iex "& { $(irm ${URL}/setup.ps1) } -Repair"`)
+  })
+
+  it('takes setup.ps1 from the same GitHub release as setup.sh', () => {
+    const ps1 = SETUP_SH_URL.replace(/setup\.sh$/, 'setup.ps1')
+    expect(windowsSetupCommand(URL)).toBe(`irm ${URL}/setup.ps1 | iex`)
+    expect(windowsSetupCommand(URL, SETUP_SH_URL)).toBe(`irm ${ps1} | iex`)
+    expect(uninstallCommandFor(URL, { distro: "Windows 11" }, SETUP_SH_URL)).toBe(`iex "& { $(irm ${ps1}) } -Uninstall"`)
   })
 })
 

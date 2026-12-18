@@ -236,7 +236,9 @@ grep -q -- "^gh release edit $tag .*--draft=false --latest" "$log" || fail "prom
 for a in setup.sh setup.ps1 manifest.json manifest.json.minisig checksums.txt reach-agent_linux_arm64; do
   [ -e "$work/gh/$tag/assets/$a" ] || fail "draft lacks $a (a resume needs it)"
 done
-if grep -q 'windows' "$log"; then fail "a Windows agent was built"; fi
+for a in reach-agent_windows_amd64.exe reach-agent_windows_arm64.exe; do
+  [ -e "$work/gh/$tag/assets/$a" ] || fail "draft lacks $a (Windows enrollment needs it)"
+done
 grep -q -- '--go-version go1.26.1' "$log" || fail "release binaries not checked for the pinned Go version"
 want_sh="$(printf 'rendered sh\n' | shasum -a 256 | awk '{print $1}')"
 grep -qx "REACH_EXPECTED_SETUP_SHA256=$want_sh" "$work/remote-env" || fail "hub not given the rendered setup.sh hash"

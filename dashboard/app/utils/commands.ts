@@ -37,12 +37,19 @@ export function websocketSetupCommand(url: string, setupShUrl?: string) {
   return `${setupCommand(url, setupShUrl)} --transport websocket`
 }
 
-export function windowsSetupCommand(url: string) {
-  return `irm ${base(url)}/setup.ps1 | iex`
+// setup.ps1 is published next to setup.sh in the same GitHub release, with the
+// API URL and agent hashes baked in, so it needs no arguments.
+function ps1Source(url: string, setupShUrl?: string) {
+  if (setupShUrl && /\/setup\.sh$/.test(setupShUrl)) return setupShUrl.replace(/setup\.sh$/, 'setup.ps1')
+  return `${base(url)}/setup.ps1`
+}
+
+export function windowsSetupCommand(url: string, setupShUrl?: string) {
+  return `irm ${ps1Source(url, setupShUrl)} | iex`
 }
 
 function shellAction(url: string, m: MachineLike, flag: '--repair' | '--uninstall', psFlag: '-Repair' | '-Uninstall', setupShUrl?: string) {
-  if (isWindows(m)) return `iex "& { $(irm ${base(url)}/setup.ps1) } ${psFlag}"`
+  if (isWindows(m)) return `iex "& { $(irm ${ps1Source(url, setupShUrl)}) } ${psFlag}"`
   // A user-mode agent lives in the user's home; running it through sudo would look in /root.
   const sudo = m.mode === 'user' ? '' : 'sudo '
   const s = setupSource(url, setupShUrl)

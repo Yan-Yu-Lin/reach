@@ -10,8 +10,8 @@ set -Eeuo pipefail
 #   0: no agent is built, signed, uploaded or published; the hub's current
 #      agent release, setup.sh/ps1 and latest pointers stay as they are.
 #   1: also build/sign every agent artifact locally, upload them and publish
-#      (Stage 5; needs the release signing key). Linux and macOS agents only
-#      (Windows enrollment is paused). Order (astra Stage 5 P1-01):
+#      (Stage 5; needs the release signing key). Linux, macOS and Windows
+#      agents. Order (astra Stage 5 P1-01):
 #        1. build, sign, render setup.sh/ps1 here;
 #        2. upload everything to a DRAFT GitHub release agent-v<version>
 #           (not public, not Latest) and check it;
@@ -264,6 +264,8 @@ elif [ "$PUBLISH_AGENT_RELEASE" = 1 ]; then
   build_agent "$ARTIFACT_DIR/reach-agent_linux_armv7" linux arm 7
   build_agent "$ARTIFACT_DIR/reach-agent_darwin_amd64" darwin amd64
   build_agent "$ARTIFACT_DIR/reach-agent_darwin_arm64" darwin arm64
+  build_agent "$ARTIFACT_DIR/reach-agent_windows_amd64.exe" windows amd64
+  build_agent "$ARTIFACT_DIR/reach-agent_windows_arm64.exe" windows arm64
   (
     cd "$ARTIFACT_DIR"
     shasum -a 256 reach-agent_* | awk '{print $1 "  " $2}' > checksums.txt

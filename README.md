@@ -193,13 +193,21 @@ curl -fsSL https://github.com/Yan-Yu-Lin/reach/releases/latest/download/setup.sh
 The hub still serves the same bytes at `https://tunnels.example.com/setup.sh`
 (the deploy refuses to publish a hub copy that differs from the GitHub one).
 
-**Windows enrollment is paused** (`windows_enrollment: false`, the default):
-the Windows agent's authorized_keys handling has not been verified on a real
-Windows host. `setup.ps1` refuses install/reinstall/update and reachd refuses
-Windows registrations; already-installed Windows agents keep working, and
-`-Repair` / `-Uninstall` still work. To enroll Windows again, verify on a
-Windows VM (see `docs/design/2026-11-21-windows-keyfile-traversal.md`), add
-the Windows targets back to the release set, and set `windows_enrollment: true`.
+**Windows** (PowerShell; the release's `setup.ps1` has the hub URL and agent
+hashes baked in):
+
+```powershell
+irm https://github.com/Yan-Yu-Lin/reach/releases/latest/download/setup.ps1 | iex
+```
+
+A normal (non-admin) PowerShell installs for the current user only: files in
+`%LOCALAPPDATA%\Reach`, Reach's own loopback SSH server, and a logon task; it
+stops while the user is logged out. An Administrator PowerShell installs a
+system service that uses Windows OpenSSH Server (pass `-InstallOpenSSH` to
+install/enable it). reachd accepts Windows registrations only when its config
+sets `windows_enrollment: true` (default false). The authorized_keys writer
+opens every path component by handle and creates files with a protected DACL
+(`docs/review/2026-12-18-windows-keyfile-tests.md`).
 
 Non-interactive Linux examples:
 
