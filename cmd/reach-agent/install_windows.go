@@ -345,17 +345,6 @@ func applyAuthorizedKeysPermissions(authFile, user string, systemInstall bool) e
 	return nil
 }
 
-// setAuthorizedKeysACL sets the DACL that applyAuthorizedKeysPermissions
-// used to apply after the fact, on path (the temp file), choosing the
-// principals from target (the final authorized_keys path).
-func setAuthorizedKeysACL(path, target, user string) error {
-	args := authorizedKeysICACLSArgs(path, target, user, os.Getenv("ProgramData"), windowsCurrentUsername())
-	if out, err := exec.Command("icacls.exe", args...).CombinedOutput(); err != nil {
-		return fmt.Errorf("icacls: %w: %s", err, strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
 func windowsDistroString() string {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()

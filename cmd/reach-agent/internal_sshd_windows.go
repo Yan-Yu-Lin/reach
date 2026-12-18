@@ -99,7 +99,7 @@ func resolveWindowsShell(shellOverride string) string {
 func dropInternalSSHDPrivileges(runAs string) (*sessionAccount, error) { return nil, nil }
 
 func openAuthorizedKeysSource(authFile string) (authorizedKeysSource, error) {
-	return func() (*os.File, error) { return os.Open(authFile) }, nil
+	return func() (*os.File, error) { return openWindowsKeys(authFile) }, nil
 }
 
 func shareInternalSSHDDir(dir, runAs string) error { return nil }
